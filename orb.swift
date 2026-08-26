@@ -84,6 +84,7 @@ func swirlSpeed(busy: Int) -> Float {
 /// The orb is always Claude's colour — it identifies the app, it does not
 /// report status. Status is carried by the per-session card icons.
 let claudeOrange = NSColor(srgbRed: 0.85, green: 0.46, blue: 0.30, alpha: 1)
+let branchColor = NSColor(srgbRed: 0.56, green: 0.73, blue: 0.94, alpha: 1)
 
 // MARK: - Shelling out
 
@@ -142,20 +143,25 @@ func latestMessage(_ session: Session) -> String? {
     return nil
 }
 
-/// "<repo> <branch>" for the session's working directory, nil outside a repo.
-/// One `rev-parse` yields both; a detached HEAD reports "HEAD" as the branch.
-func gitContext(_ cwd: String) -> String? {
+struct GitContext {
+    let repo: String
+    let branch: String
+}
+
+/// The repository and branch for the session's working directory, nil outside a
+/// repo. One `rev-parse` yields both; a detached HEAD reports "HEAD".
+func gitContext(_ cwd: String) -> GitContext? {
     let escaped = cwd.replacingOccurrences(of: "'", with: "'\\''")
     guard let out = shell("git -C '\(escaped)' rev-parse --show-toplevel --abbrev-ref HEAD 2>/dev/null") else { return nil }
     let lines = out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
     guard lines.count == 2, let repo = lines[0].split(separator: "/").last, !lines[1].isEmpty else { return nil }
-    return "\(repo)  \(lines[1])"
+    return GitContext(repo: String(repo), branch: lines[1])
 }
 
 struct Row {
     let session: Session
     let message: String?
-    let git: String?
+    let git: GitContext?
 }
 
 // MARK: - Jumping to a session in cmux
@@ -454,10 +460,19 @@ func card(_ row: Row, width: CGFloat) -> NSView {
     let textWidth = width - 14 - 44
     let centringLift: CGFloat = row.git == nil ? 9 : 0
     if let git = row.git {
-        let context = NSTextField(labelWithString: git.truncated(34))
+        let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
+        let clip = NSMutableParagraphStyle()
+        clip.lineBreakMode = .byTruncatingTail
+        let line = NSMutableAttributedString(
+            string: git.repo,
+            attributes: [.font: font, .paragraphStyle: clip,
+                         .foregroundColor: NSColor.secondaryLabelColor])
+        line.append(NSAttributedString(
+            string: "  " + git.branch,
+            attributes: [.font: font, .paragraphStyle: clip, .foregroundColor: branchColor]))
+
+        let context = NSTextField(labelWithAttributedString: line)
         context.frame = NSRect(x: 14, y: 38, width: textWidth, height: 14)
-        context.font = .monospacedSystemFont(ofSize: 10, weight: .medium)
-        context.textColor = .tertiaryLabelColor
         view.addSubview(context)
     }
 
@@ -495,7 +510,8 @@ if CommandLine.arguments.contains("--selftest") {
     precondition(swirlSpeed(busy: 99) == swirlSpeed(busy: 6))                // capped
 
     precondition(gitContext("/Users") == nil)
-    precondition(gitContext(FileManager.default.currentDirectoryPath)?.hasPrefix("claude-orb") == true)
+    precondition(gitContext(FileManager.default.currentDirectoryPath)?.repo == "claude-orb")
+    precondition(gitContext(FileManager.default.currentDirectoryPath)?.branch.isEmpty == false)
 
     let tree = Data("""
     {"windows": [{"id": "W1", "workspaces": [{"id": "WS1"}, {"id": "WS2"}]}]}
@@ -540,6 +556,7 @@ final class App: NSObject, NSApplicationDelegate {
     private var rows: [Row] = []
     private var expanded = true
     private var rendered = ""   // signature of what the cards currently show
+    private var toggling = false
 
     private lazy var panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: 144),
                                      styleMask: [.borderless, .nonactivatingPanel],
@@ -594,6 +611,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     @objc private func toggle() {
         expanded.toggle()
+        toggling = true
         chevron.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.up",
                                 accessibilityDescription: nil)
         layout()
@@ -617,7 +635,7 @@ final class App: NSObject, NSApplicationDelegate {
         // Rebuilding drops the pointer's hover state, so only rebuild on a
         // real change — otherwise the highlight would blink every poll.
         let signature = rows.map { "\($0.session.pid)|\($0.session.status)|"
-                                 + "\($0.session.waitingFor ?? "")|\($0.message ?? "")|\($0.git ?? "")" }
+                                 + "\($0.session.waitingFor ?? "")|\($0.message ?? "")|\($0.git?.repo ?? "")/\($0.git?.branch ?? "")" }
             .joined(separator: ";") + "|\(expanded)"
         if signature == rendered { return }
         rendered = signature
@@ -632,7 +650,7 @@ final class App: NSObject, NSApplicationDelegate {
         let height = controls + orbSize + stackHeight
 
         let origin = panel.frame.origin
-        panel.setFrame(NSRect(x: origin.x, y: origin.y, width: width, height: height), display: true)
+        let frame = NSRect(x: origin.x, y: origin.y, width: width, height: height)
 
         chevron.frame = NSRect(x: (width - 24) / 2, y: 5, width: 24, height: 24)
         orb.frame = NSRect(x: (width - orbSize) / 2, y: controls, width: orbSize, height: orbSize)
@@ -649,11 +667,27 @@ final class App: NSObject, NSApplicationDelegate {
 
         // Topmost card first, stacked upward from the orb.
         var y = controls + orbSize + gap
+        var cards: [NSView] = []
         for row in visibleRows.reversed() {
             let view = card(row, width: width)
             view.frame.origin = NSPoint(x: 0, y: y)
             root.addSubview(view)
+            cards.append(view)
             y += cardHeight + gap
+        }
+
+        guard toggling else {
+            panel.setFrame(frame, display: true)
+            return
+        }
+        toggling = false
+
+        cards.forEach { $0.alphaValue = 0 }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().setFrame(frame, display: true)
+            cards.forEach { $0.animator().alphaValue = 1 }
         }
     }
 }
