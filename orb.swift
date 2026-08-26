@@ -375,6 +375,7 @@ fragment float4 fmain(VOut in [[stage_in]],
     // without any sorting.
     float  dt      = (mid + gap - near) / float(steps);
     float3 emitted = float3(0.0);
+    float3 aura    = float3(0.0);
     float  covered = 0.0;
     float  through = 1.0;
     float  nearest = -1e9;
@@ -393,10 +394,25 @@ fragment float4 fmain(VOut in [[stage_in]],
             float4 s = lobes[j];
             float3 d = p - s.xyz;
             float  ballRadius = s.w * 0.62;
-            float  density = clamp(exp(-tight * dot(d, d) / (ballRadius * ballRadius)) * dt * 11.0, 0.0, 1.0);
-            emitted += sessionColour[j].rgb * density * through;
+            float  q  = dot(d, d) / (ballRadius * ballRadius);
+            float  r  = sqrt(q);
+
+            // Three shells to a ball: the body, a white-hot centre, and a thin
+            // bright skin at its own limb, so each one reads as a lit bubble
+            // rather than a flat disc of colour.
+            float  bulk = exp(-tight * q);
+            float  core = exp(-tight * 3.0 * q);
+            float  skin = exp(-26.0 * (r - 0.96) * (r - 0.96));
+            float  density = clamp((bulk * 0.35 + core * 7.0 + skin * 4.0) * dt, 0.0, 1.0);
+            float3 tint = mix(sessionColour[j].rgb, float3(1.0, 0.98, 0.94),
+                              clamp(core * 1.6, 0.0, 1.0));
+            emitted += tint * (1.0 + 0.7 * skin) * density * through;
             covered += density * through;
             through *= 1.0 - density;
+
+            // A wide, unoccluded bleed, kept faint: enough to tint the dark
+            // volume around a ball, not enough to wash the shell out.
+            aura += sessionColour[j].rgb * exp(-tight * 0.16 * q) * dt * 0.14;
         }
     }
 
@@ -404,20 +420,21 @@ fragment float4 fmain(VOut in [[stage_in]],
     float  diff = clamp(dot(nrm, sun), 0.0, 1.0);
     float  fres = clamp(1.0 - abs(dot(nrm, ray)), 0.0, 1.0);
 
-    // Frosted glass: translucent face-on, opaque at the limb, so the balls
-    // inside show through the middle and the edge still reads as a wall. The
-    // rim carries the tint, which is what keeps it from reading as white.
-    float3 glass  = mix(float3(0.90, 0.94, 1.00), sheen, 0.20 + 0.70 * fres)
-                  * (0.74 + 0.40 * diff)
-                  + pow(diff, 7.0) * 0.38;
-    float  shellA = clamp(0.24 + 0.76 * pow(fres, 1.1), 0.0, 1.0);
+    // Soap-bubble glass: all but invisible face-on, a bright thin wall at the
+    // limb, plus a tight specular so the shell catches highlights the way a
+    // wet film does. Frosting it milky hid the balls and killed the depth.
+    float3 glass  = mix(float3(0.42, 0.58, 0.86), sheen, fres)
+                  * (0.45 + 0.55 * diff)
+                  + pow(diff, 30.0) * 1.7;
+    float  shellA = clamp(0.05 + 0.95 * pow(fres, 2.1), 0.0, 1.0);
 
     // The balls sit *over* the glass rather than adding to it. Adding washed
     // their hue out, because the glass film is nearly white.
     float  cover  = clamp(covered, 0.0, 1.0);
     float3 ball   = emitted / max(covered, 1e-4);
-    float3 body   = mix(glass, ball, cover);
-    float  bodyA  = shellA + (1.0 - shellA) * cover;
+    float3 body   = mix(glass, ball, cover) + aura;
+    float  mist   = clamp(dot(aura, float3(0.33)), 0.0, 0.5);
+    float  bodyA  = clamp(shellA + (1.0 - shellA) * (cover + mist), 0.0, 1.0);
 
     // One continuous alpha across body and halo. Fading the body out *before*
     // the halo begins leaves a transparent annulus, which reads as a black ring.
@@ -772,13 +789,17 @@ final class App: NSObject, NSApplicationDelegate {
         poll()
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in self.poll() }
 
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil, queue: .main) { note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            self.setHidden(app?.bundleIdentifier == cmuxBundleID)
+        // --always-on keeps it visible over cmux, which is the only way to see
+        // the orb while working on the orb.
+        if !CommandLine.arguments.contains("--always-on") {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil, queue: .main) { note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                self.setHidden(app?.bundleIdentifier == cmuxBundleID)
+            }
+            setHidden(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == cmuxBundleID)
         }
-        setHidden(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == cmuxBundleID)
     }
 
     /// The overlay reports on sessions the user cannot see. In cmux they are

@@ -50,15 +50,16 @@ The shader is a string in `orb.swift`. The numbers worth turning:
 | `lobeRate(busy:)` | How fast the balls orbit. Below roughly 1.0 the silhouette stops reading as moving. |
 | `coreRadius` | The central mass that fuses the balls into one body. Lower it and the shell reads as separate blobs. |
 | `tight` | Falloff of each ball's contribution to the shell. Higher separates them, lower fuses them. |
-| `gapWanted` / its `0.22` gain | Minimum separation the balls repel to, and how hard they push. A high gain visibly snaps. |
-| `0.24 + 0.76 * pow(fres, 1.1)` | Shell opacity: the constant is how solid it looks face-on, the rest how much collects at the rim. |
-| `dt * 11.0` | Ball brightness. |
+| `gapWanted` / its `0.10` gain | Minimum separation the balls repel to, and how hard they push. A high gain visibly snaps. |
+| `0.05 + 0.95 * pow(fres, 2.1)` | Shell opacity: the constant is how solid it looks face-on, the rest how much collects at the rim. Near-zero face-on is what makes it read as a soap film rather than frosted glass. |
+| `bulk` / `core` / `skin` gains | The three shells of a ball: its body, its white-hot centre, its own lit limb. A core narrower than one march step flickers. |
 | `s.w * 0.62` | Ball size relative to its lobe. |
 
 ## Auto-hide
 
 While cmux is the frontmost application the overlay fades out, and it fades
-back in as soon as focus moves elsewhere. `setHidden` in `AppState` drives it,
+back in as soon as focus moves elsewhere. `--always-on` skips this, which is
+the only way to see the orb while working on the orb. `setHidden` in `AppState` drives it,
 off `NSWorkspace.didActivateApplicationNotification`; the Metal view is paused
 once the fade completes.
 
