@@ -43,16 +43,17 @@ The shader is a string in `orb.swift`. The numbers worth turning:
 
 | Value | Effect |
 | --- | --- |
-| `claudeOrange` | The orb's colour. Status is carried by the card icons, not the orb. |
-| `swirlSpeed(busy:)` | Interior swirl velocity. Idle is slow but never still. |
-| `lobeSpread(busy:)` | How far the four lobes drift from centre — the amount of deformation. |
-| `lobeRate(busy:)` | How fast the lobes orbit. Below roughly 1.0 the silhouette stops reading as moving. |
-| `0.80 - 0.05 * f` | Lobe radii. Raising the base grows the orb; a larger decrement makes the lobes less equal. |
-| `tight` | Lobe falloff. Higher separates the lobes, lower fuses them into one ball. |
-| `0.16 + 0.78 * (1.0 - diff)` | Tint everywhere, then how much more collects on the unlit side. |
-| `0.55 * fres` | How much tint collects at the rim. |
-| `n * 0.30` | Noise strength. |
-| `warp(dom * 0.55, …)` | Noise feature size — lower is larger and softer. |
+| `orbSize` | The panel's orb square, in points. |
+| `sheen` | The shell and halo colour. Session status is carried by the balls inside, not the shell. |
+| `camera` | Eye distance. Smaller exaggerates the perspective, so depth changes a ball's size more. |
+| `lobeSpread(busy:)` | How far the balls drift from centre — the amount the silhouette deforms. |
+| `lobeRate(busy:)` | How fast the balls orbit. Below roughly 1.0 the silhouette stops reading as moving. |
+| `coreRadius` | The central mass that fuses the balls into one body. Lower it and the shell reads as separate blobs. |
+| `tight` | Falloff of each ball's contribution to the shell. Higher separates them, lower fuses them. |
+| `gapWanted` / its `0.22` gain | Minimum separation the balls repel to, and how hard they push. A high gain visibly snaps. |
+| `0.24 + 0.76 * pow(fres, 1.1)` | Shell opacity: the constant is how solid it looks face-on, the rest how much collects at the rim. |
+| `dt * 11.0` | Ball brightness. |
+| `s.w * 0.62` | Ball size relative to its lobe. |
 
 ## Known limits
 

@@ -70,21 +70,30 @@ extension String {
     }
 }
 
+/// The most sessions the orb draws as balls. Past this the roster is still
+/// counted on the badge, but the shell stops gaining lobes.
+let maxOrbLobes = 6
+
+extension Orb {
+    var vector: simd_float4 {
+        let c = color.usingColorSpace(.sRGB) ?? color
+        return simd_float4(Float(c.redComponent), Float(c.greenComponent),
+                           Float(c.blueComponent), 1)
+    }
+
+    /// Declaration order is severity order.
+    var severity: Int { Orb.allCases.firstIndex(of: self) ?? Orb.allCases.count }
+}
+
 /// The statuses actually present, most severe first.
 func present(_ sessions: [Session]) -> [Orb] {
     Orb.allCases.filter { orb in sessions.contains { $0.orb == orb } }
 }
 
-/// Swirl velocity: idle is slow but never still, and each busy session adds to
-/// it. Capped so a big roster does not spin into a blur.
-func swirlSpeed(busy: Int) -> Float {
-    0.12 + 0.50 * Float(min(busy, 6))
-}
-
 /// Lobe drift. Idle is one nearly round ball; each busy session pushes the
 /// lobes further apart. Capped so the blob never breaks into separate balls.
 func lobeSpread(busy: Int) -> Float {
-    0.30 + 0.020 * Float(min(busy, 5))
+    0.46 + 0.020 * Float(min(busy, 5))
 }
 
 /// How fast the lobes orbit. Faster than the interior swirl, because a
@@ -93,9 +102,6 @@ func lobeRate(busy: Int) -> Float {
     1.6 + 0.35 * Float(min(busy, 5))
 }
 
-/// The orb is always Claude's colour — it identifies the app, it does not
-/// report status. Status is carried by the per-session card icons.
-let claudeOrange = NSColor(srgbRed: 0.85, green: 0.46, blue: 0.30, alpha: 1)
 let branchColor = NSColor(srgbRed: 0.56, green: 0.73, blue: 0.94, alpha: 1)
 
 // MARK: - Shelling out
@@ -245,17 +251,24 @@ func activateCmux() {
 
 // MARK: - Shader
 
-/// uv arrives in [-1,1] across the (square) view. The blob occupies roughly
-/// 0.58 of that, leaving room for the outer glow.
+/// uv arrives in [-1,1] across the (square) view. The shell occupies roughly
+/// 0.54 of that, leaving room for the outer glow.
 let shaderSource = """
 #include <metal_stdlib>
 using namespace metal;
 
+constant float tight = 3.0;          // lobe falloff; lower fuses them more
+constant float coreRadius = 0.74;
+constant float bound = 1.70;         // encloses every lobe, so the march can stop
+constant int   steps = 48;
+constant int   maxLobes = 6;
+constant float camera = 2.6;         // eye distance; smaller exaggerates depth
+constant float3 sheen = float3(0.66, 0.76, 0.96);
+
 struct Uniforms {
-    float4 tint;
-    float  time;
     float  lobeTime;
     float  spread;
+    int    count;
 };
 
 struct VOut {
@@ -271,98 +284,156 @@ vertex VOut vmain(uint vid [[vertex_id]]) {
     return o;
 }
 
-static inline float hash(float2 p) {
-    return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123);
+// Session i's 3D centre in xyz and its radius in w. Two angles advance at
+// different rates, so a session wanders over its orbit sphere and passes both
+// in front of and behind the others. The golden angle spaces the starts.
+static inline float4 lobe(int i, float t, float spread) {
+    float f = float(i);
+    float a = t * (0.34 + 0.09 * f) + 2.39996 * f;
+    float b = t * (0.23 + 0.07 * f) + 1.61803 * f;
+    float orbit = spread * (0.72 + 0.28 * fract(f * 0.618));
+    return float4(orbit * cos(a) * cos(b),
+                  orbit * sin(a),
+                  orbit * cos(a) * sin(b),
+                  0.70 - 0.03 * f);
 }
 
-static inline float vnoise(float2 p) {
-    float2 i = floor(p), f = fract(p);
-    float2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i),                  hash(i + float2(1, 0)), u.x),
-               mix(hash(i + float2(0, 1)),   hash(i + float2(1, 1)), u.x), u.y);
+// Lobe centres for this frame, relaxed so no two balls overlap. Purely a
+// function of the uniforms, so every fragment agrees and the clamped push
+// introduces no shading artefact. Returns the clamped session count.
+static inline int placeLobes(float t, float spread, int count, thread float4 *s) {
+    int n = clamp(count, 0, maxLobes);
+    for (int i = 0; i < n; ++i) { s[i] = lobe(i, t, spread); }
+
+    // Two passes of gentle mutual repulsion: any pair closer than their
+    // combined ball radii drifts apart along the line joining them. The gain
+    // stays low, because a stiff push visibly snaps.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < n; ++i) {
+            float3 push = float3(0.0);
+            for (int j = 0; j < n; ++j) {
+                if (j == i) { continue; }
+                float3 d = s[i].xyz - s[j].xyz;
+                float  l = max(length(d), 1e-3);
+                float  gapWanted = (s[i].w + s[j].w) * 0.82;
+                if (l < gapWanted) { push += d / l * (gapWanted - l) * 0.22; }
+            }
+            s[i].xyz += push;
+        }
+    }
+
+    // Keep them inside the shell, or the repulsion would eventually eject one.
+    for (int i = 0; i < n; ++i) {
+        float r = length(s[i].xyz);
+        if (r > 0.78) { s[i].xyz *= 0.78 / r; }
+    }
+    return n;
 }
 
-// Three octaves only — more just adds grain at this size.
-static inline float fbm(float2 p) {
-    float sum = 0.0, amp = 0.5;
-    for (int i = 0; i < 3; ++i) { sum += amp * vnoise(p); p *= 2.05; amp *= 0.5; }
-    return sum / 0.875;
-}
-
-// Four Gaussian lobes orbiting the centre; their densities add, so the
-// silhouette fuses and deforms. Returns the squared height of the surface
-// above the viewing plane in x, and the gradient of that height in yz.
-static inline float3 lobes(float2 p, float t, float spread) {
-    const float tight = 3.0;
-    float  F = 0.0;
-    float2 G = float2(0.0);
-    for (int i = 0; i < 4; ++i) {
-        float  f = float(i);
-        float  a = t * (0.31 + 0.11 * f) + 1.5708 * f;
-        float2 d = p - spread * float2(cos(a), sin(a * 1.27 + 0.7));
-        float  radius = 0.80 - 0.05 * f;
-        float  s = tight / (radius * radius);
-        float  w = exp(-s * dot(d, d));
+// Signed height of the shell: positive inside, zero at the surface. A core plus
+// one lobe per session, fused by a softmax of sphere caps and normalised by the
+// bound on that sum — smooth in every derivative, so no crease appears where
+// lobes meet. `grad` receives the analytic gradient, which is the normal.
+static inline float shellField(float3 p, int count, thread const float4 *lobes,
+                               thread float3 &grad) {
+    float  s0 = tight / (coreRadius * coreRadius);
+    float  w0 = exp(-s0 * dot(p, p));
+    float  F  = w0;
+    float3 G  = -2.0 * s0 * w0 * p;
+    for (int i = 0; i < count; ++i) {
+        float4 s = lobes[i];
+        float3 d = p - s.xyz;
+        float  k = tight / (s.w * s.w);
+        float  w = exp(-k * dot(d, d));
         F += w;
-        G -= 2.0 * s * w * d;
+        G -= 2.0 * k * w * d;
     }
     F = max(F, 1e-8);
-    // Four overlapping lobes push the sum above the surface threshold, so the
-    // height is normalised by that bound. Clamping it instead pins the middle
-    // to one value, which renders as a flat, pressed-in top.
-    float ceiling = 1.0 + log(4.0) / tight;
-    return float3(1.0 + log(F) / tight, G / (F * tight)) / ceiling;
+    float ceiling = 1.0 + log(float(1 + count)) / tight;
+    grad = G / (F * tight) / ceiling;
+    return (1.0 + log(F) / tight) / ceiling;
 }
 
-// Sine displacement of the sample domain — this is what makes it swirl
-// rather than merely drift.
-static inline float2 warp(float2 p, float t) {
-    p += 0.42 * sin(p.yx * 2.3 + t * 0.45);
-    p += 0.18 * sin(p * 3.7 - t * 0.65);
-    return p;
-}
+fragment float4 fmain(VOut in [[stage_in]],
+                      constant Uniforms &u [[buffer(0)]],
+                      constant float4 *sessionColour [[buffer(1)]]) {
+    float2 sp = in.uv / 0.66;
+    float4 lobes[maxLobes];
+    int    n = placeLobes(u.lobeTime, u.spread, u.count, lobes);
 
-fragment float4 fmain(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {
-    float2 sp = in.uv / 0.58;          // blob space: the surface sits at r == 1
-    float3 fld = lobes(sp, u.lobeTime, u.spread);
-    float  z = sqrt(max(0.0, fld.x));
-    float  r = sqrt(max(0.0, 1.0 - fld.x));
+    // Perspective, not orthographic: the ray fans out from the eye, so a lobe
+    // nearer the viewer covers more pixels than the same lobe further back.
+    float3 eye = float3(0.0, 0.0, camera);
+    float3 ray = normalize(float3(sp, 0.0) - eye);
+    float  mid = dot(-eye, ray);
+    float  gap = mid * mid - (dot(eye, eye) - bound * bound);
+    if (gap <= 0.0) { return float4(0.0); }
+    gap = sqrt(gap);
+    float near = max(mid - gap, 0.0);
 
-    float3 tint = u.tint.rgb;
+    // Front to back, so a nearer ball absorbs the light of the ones behind it
+    // without any sorting.
+    float  dt      = (mid + gap - near) / float(steps);
+    float3 emitted = float3(0.0);
+    float  covered = 0.0;
+    float  through = 1.0;
+    float  nearest = -1e9;
+    float3 nrm     = -ray;
+    bool   entered = false;
 
-    float3 nrm = normalize(float3(-normalize(fld.yz + 1e-9) * r, max(z, 1e-4)));
-    float3 L   = normalize(float3(-0.42, 0.70, 0.58));     // lit from the upper left
+    for (int i = 0; i < steps; ++i) {
+        float3 p = eye + ray * (near + (float(i) + 0.5) * dt);
+        float3 grad;
+        float  h = shellField(p, n, lobes, grad);
+        nearest = max(nearest, h);
+        if (h <= 0.0) { continue; }
+        if (!entered) { entered = true; nrm = normalize(grad); }
 
-    // Frosted-glass ball: white where the light hits, the tint concentrated on
-    // the unlit side AND at the limb, which is what gives the rounded look a
-    // linear top-to-bottom ramp cannot.
-    float diff = clamp(dot(nrm, L), 0.0, 1.0);
-    float fres = pow(1.0 - z, 2.2);
+        for (int j = 0; j < n; ++j) {
+            float4 s = lobes[j];
+            float3 d = p - s.xyz;
+            float  ballRadius = s.w * 0.62;
+            float  density = clamp(exp(-tight * dot(d, d) / (ballRadius * ballRadius)) * dt * 11.0, 0.0, 1.0);
+            emitted += sessionColour[j].rgb * density * through;
+            covered += density * through;
+            through *= 1.0 - density;
+        }
+    }
 
-    // Large, soft noise features — a perturbation of where the tint sits, not
-    // a texture in its own right. White in the noise = lighter, black = darker.
-    float2 dom = sp * 1.1 / (0.6 + 0.4 * z);               // stretch toward the limb
-    float  n   = fbm(warp(dom * 0.55, u.time)) - 0.5;
+    float3 sun  = normalize(float3(-0.42, 0.70, 0.58));
+    float  diff = clamp(dot(nrm, sun), 0.0, 1.0);
+    float  fres = clamp(1.0 - abs(dot(nrm, ray)), 0.0, 1.0);
 
-    float k = clamp(0.16 + 0.78 * (1.0 - diff) + 0.55 * fres + n * 0.30, 0.0, 1.0);
-    float3 body = mix(float3(1.0), tint, k * 0.96);
-    body += pow(diff, 5.0) * 0.22;                         // broad, soft sheen — not a hard specular
+    // Frosted glass: translucent face-on, opaque at the limb, so the balls
+    // inside show through the middle and the edge still reads as a wall. The
+    // rim carries the tint, which is what keeps it from reading as white.
+    float3 glass  = mix(float3(0.90, 0.94, 1.00), sheen, 0.20 + 0.70 * fres)
+                  * (0.74 + 0.40 * diff)
+                  + pow(diff, 7.0) * 0.55;
+    float  shellA = clamp(0.24 + 0.76 * pow(fres, 1.1), 0.0, 1.0);
+
+    // The balls sit *over* the glass rather than adding to it. Adding washed
+    // their hue out, because the glass film is nearly white.
+    float  cover  = clamp(covered, 0.0, 1.0);
+    float3 ball   = emitted / max(covered, 1e-4);
+    float3 body   = mix(glass, ball, cover);
+    float  bodyA  = shellA + (1.0 - shellA) * cover;
 
     // One continuous alpha across body and halo. Fading the body out *before*
     // the halo begins leaves a transparent annulus, which reads as a black ring.
-    float core = smoothstep(1.0, 0.93, r);
-    float halo = 0.34 * pow(clamp(1.0 - (r - 0.93) / 0.40, 0.0, 1.0), 2.6);
-    float a = core + halo * (1.0 - core);
-    float3 c = mix(mix(tint, float3(1.0), 0.55), body, core / max(a, 1e-4));
+    float edge = smoothstep(-0.02, 0.02, nearest);
+    float halo = 0.44 * pow(clamp(1.0 + nearest / 0.55, 0.0, 1.0), 2.4);
+    float lit  = edge * bodyA;
+    float a    = lit + halo * (1.0 - edge);
+    float3 c   = mix(sheen, body, lit / max(a, 1e-4));
     return float4(c * a, a);
 }
 """
 
 struct Uniforms {
-    var tint = simd_float4()
-    var time: Float = 0
     var lobeTime: Float = 0
     var spread: Float = 0
+    var count: Int32 = 0
 }
 
 // MARK: - Orb view
@@ -370,11 +441,9 @@ struct Uniforms {
 final class OrbView: MTKView, MTKViewDelegate {
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
-    private let tint: simd_float4
+    private var colours: [simd_float4] = [simd_float4()]
+    private var count: Int32 = 0
     private var lastFrame = CACurrentMediaTime()
-    private var phase: Float = 0            // accumulated, so speed can change without a jump
-    private var speed = swirlSpeed(busy: 0)
-    private var targetSpeed = swirlSpeed(busy: 0)
     private var spread = lobeSpread(busy: 0)
     private var targetSpread = lobeSpread(busy: 0)
     private var lobePhase: Float = 0
@@ -388,8 +457,6 @@ final class OrbView: MTKView, MTKViewDelegate {
         }
         self.queue = queue
         self.pipeline = OrbView.makePipeline(device)
-        let c = claudeOrange.usingColorSpace(.sRGB) ?? claudeOrange
-        self.tint = simd_float4(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent), 1)
         super.init(frame: frame, device: device)
 
         delegate = self
@@ -404,10 +471,15 @@ final class OrbView: MTKView, MTKViewDelegate {
 
     override var isOpaque: Bool { false }
 
-    func setBusy(_ count: Int) {
-        targetSpeed = swirlSpeed(busy: count)
-        targetSpread = lobeSpread(busy: count)
-        targetLobeSpeed = lobeRate(busy: count)
+    /// One ball per session, most severe first, capped at `maxOrbLobes`.
+    func setSessions(_ orbs: [Orb]) {
+        let shown = Array(orbs.prefix(maxOrbLobes))
+        colours = shown.isEmpty ? [simd_float4()] : shown.map(\.vector)
+        count = Int32(shown.count)
+
+        let busy = orbs.filter { $0 == .busy }.count
+        targetSpread = lobeSpread(busy: busy)
+        targetLobeSpeed = lobeRate(busy: busy)
     }
 
     required init(coder: NSCoder) { fatalError() }
@@ -438,15 +510,14 @@ final class OrbView: MTKView, MTKViewDelegate {
         let now = CACurrentMediaTime()
         let dt = Float(min(now - lastFrame, 0.1))   // clamped so a stall cannot jump the phase
         lastFrame = now
-        speed += (targetSpeed - speed) * 0.04       // ease into the new velocity
-        spread += (targetSpread - spread) * 0.04
+        spread += (targetSpread - spread) * 0.04    // ease into the new velocity
         lobeSpeed += (targetLobeSpeed - lobeSpeed) * 0.04
-        phase += dt * speed
         lobePhase += dt * lobeSpeed
 
-        var u = Uniforms(tint: tint, time: phase, lobeTime: lobePhase, spread: spread)
+        var u = Uniforms(lobeTime: lobePhase, spread: spread, count: count)
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+        colours.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         buffer.present(drawable)
@@ -582,14 +653,14 @@ if CommandLine.arguments.contains("--selftest") {
     precondition("a  b\nc".truncated(10) == "a b c")
     precondition("abcdefghij".truncated(5) == "abcde…")
     precondition(s("waiting").label == "Waiting")
-    precondition(swirlSpeed(busy: 0) > 0)                                    // idle still swirls
-    precondition(swirlSpeed(busy: 3) > swirlSpeed(busy: 1))
-    precondition(swirlSpeed(busy: 99) == swirlSpeed(busy: 6))                // capped
     precondition(lobeSpread(busy: 0) > 0)
     precondition(lobeSpread(busy: 3) > lobeSpread(busy: 1))
     precondition(lobeSpread(busy: 99) == lobeSpread(busy: 5))
-    precondition(lobeRate(busy: 0) > swirlSpeed(busy: 0))
+    precondition(lobeRate(busy: 0) > 0)
     precondition(lobeRate(busy: 99) == lobeRate(busy: 5))
+    precondition(Orb.waiting.severity < Orb.busy.severity)
+    precondition(Orb.busy.severity < Orb.idle.severity)
+    precondition(Orb.busy.vector.z > Orb.busy.vector.y)
 
     var spring = Spring(value: 0, target: 1, delay: 0.1)
     spring.step(1.0 / 60)
@@ -638,7 +709,7 @@ if CommandLine.arguments.contains("--selftest") {
 
 final class App: NSObject, NSApplicationDelegate {
     private let width: CGFloat = 320
-    private let orbSize: CGFloat = 110
+    private let orbSize: CGFloat = 148
     private let controls: CGFloat = 34
     private let cardHeight: CGFloat = 60
     private let gap: CGFloat = 8
@@ -778,7 +849,7 @@ final class App: NSObject, NSApplicationDelegate {
         cardsFromOrbUpward.forEach { $0.removeFromSuperview() }
 
         let sessions = rows.map(\.session)
-        orb.setBusy(sessions.filter { $0.orb == .busy }.count)
+        orb.setSessions(sessions.map(\.orb).sorted { $0.severity < $1.severity })
 
         chevron.frame = NSRect(x: (width - 24) / 2, y: 5, width: 24, height: 24)
         orb.frame = NSRect(x: (width - orbSize) / 2, y: controls, width: orbSize, height: orbSize)
