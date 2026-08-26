@@ -5,9 +5,19 @@ on the machine, plus a Metal-rendered orb. One Swift file, no dependencies, no
 build system.
 
 ```sh
-swift orb.swift            # run
+ccorb                      # start it (no-op if already running)
+swift orb.swift            # run in the foreground
 swift orb.swift --selftest # asserts + shader compile, no window
 ```
+
+`ccorb` is a wrapper in this repo; symlink it onto your PATH:
+
+```sh
+ln -s "$PWD/ccorb" ~/.local/bin/ccorb
+```
+
+It compiles on every launch, which costs a few seconds. Precompile with
+`swiftc -O orb.swift -o orb` if that ever grates.
 
 Drag the orb to move it, the chevron collapses the stack to a count badge,
 right-click quits.
