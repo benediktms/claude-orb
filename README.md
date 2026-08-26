@@ -1,13 +1,13 @@
 # claude-orb
 
 A floating macOS overlay showing the live status of every Claude Code session
-on the machine, plus a Metal-rendered orb. One Swift file, no dependencies, no
-build system.
+on the machine, plus a Metal-rendered orb. A SwiftPM executable with no
+dependencies.
 
 ```sh
-ccorb                      # start it (no-op if already running)
-swift orb.swift            # run in the foreground
-swift orb.swift --selftest # asserts + shader compile, no window
+ccorb                      # build if needed, start it (no-op if already running)
+swift run orb              # run in the foreground
+swift run orb --selftest   # asserts + shader compile, no window
 ```
 
 `ccorb` is a wrapper in this repo; symlink it onto your PATH:
@@ -16,11 +16,28 @@ swift orb.swift --selftest # asserts + shader compile, no window
 ln -s "$PWD/ccorb" ~/.local/bin/ccorb
 ```
 
-It compiles on every launch, which costs a few seconds. Precompile with
-`swiftc -O orb.swift -o orb` if that ever grates.
+It builds `-c release` and launches the binary, so only the first start after
+a change pays for a compile.
 
 Drag the orb to move it, the chevron collapses the stack to a count badge,
 right-click quits.
+
+## Layout
+
+| File | What's in it |
+| --- | --- |
+| `Sources/ClaudeOrb/Session.swift` | The `Orb` statuses, the `Session` model, and the lobe geometry the shader is driven with. |
+| `Sources/ClaudeOrb/Shell.swift` | Everything that shells out for data: the roster, transcripts, git. |
+| `Sources/ClaudeOrb/Cmux.swift` | Resolving a session to a cmux tab and focusing it. |
+| `Sources/ClaudeOrb/Shaders/Orb.metal` | The orb itself. Compiled at launch, not at build time. |
+| `Sources/ClaudeOrb/OrbView.swift` | The `MTKView` that loads that shader and feeds it uniforms. |
+| `Sources/ClaudeOrb/Cards.swift` | The session cards and the spring that places them. |
+| `Sources/ClaudeOrb/App.swift` | The panel, the poll loop, the layout. |
+| `Sources/ClaudeOrb/SelfTest.swift` | `--selftest`. |
+
+SwiftPM has no Metal build step, so `Orb.metal` ships as a bundled resource and
+is compiled by `makeLibrary(source:)` at launch. A syntax error in it therefore
+surfaces at startup — or in `--selftest`, which builds the pipeline.
 
 ## Where the data comes from
 
@@ -39,15 +56,15 @@ right-click quits.
 
 ## Tuning the orb
 
-The shader is a string in `orb.swift`. The numbers worth turning:
+The numbers worth turning, in `Orb.metal` unless noted:
 
 | Value | Effect |
 | --- | --- |
-| `orbSize` | The panel's orb square, in points. |
+| `orbSize` (App.swift) | The panel's orb square, in points. |
 | `sheen` | The shell and halo colour. Session status is carried by the balls inside, not the shell. |
 | `camera` | Eye distance. Smaller exaggerates the perspective, so depth changes a ball's size more. |
-| `lobeSpread(busy:)` | How far the balls drift from centre — the amount the silhouette deforms. |
-| `lobeRate(busy:)` | How fast the balls orbit. Below roughly 1.0 the silhouette stops reading as moving. |
+| `lobeSpread(busy:)` (Session.swift) | How far the balls drift from centre — the amount the silhouette deforms. |
+| `lobeRate(busy:)` (Session.swift) | How fast the balls orbit. Below roughly 1.0 the silhouette stops reading as moving. |
 | `coreRadius` | The central mass that fuses the balls into one body. Lower it and the shell reads as separate blobs. |
 | `tight` | Falloff of each ball's contribution to the shell. Higher separates them, lower fuses them. |
 | `gapWanted` / its `0.10` gain | Minimum separation the balls repel to, and how hard they push. A high gain visibly snaps. |
@@ -59,7 +76,7 @@ The shader is a string in `orb.swift`. The numbers worth turning:
 
 While cmux is the frontmost application the overlay fades out, and it fades
 back in as soon as focus moves elsewhere. `--always-on` skips this, which is
-the only way to see the orb while working on the orb. `setHidden` in `AppState` drives it,
+the only way to see the orb while working on the orb. `setHidden` in `App` drives it,
 off `NSWorkspace.didActivateApplicationNotification`; the Metal view is paused
 once the fade completes.
 

@@ -1,9 +1,11 @@
 #!/bin/sh
 set -e
 DIR=$(dirname "$(readlink -f "$0")")
-if pgrep -f 'orb.swift' >/dev/null 2>&1; then
+BIN="$DIR/.build/release/orb"
+if pgrep -f "$BIN" >/dev/null 2>&1; then
     echo "ccorb: already running"
     exit 0
 fi
-nohup swift "$DIR/orb.swift" >/dev/null 2>&1 &
+swift build --package-path "$DIR" -c release >/dev/null
+nohup "$BIN" >/dev/null 2>&1 &
 echo "ccorb: started"
