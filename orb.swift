@@ -720,6 +720,7 @@ final class App: NSObject, NSApplicationDelegate {
     private var cardsFromOrbUpward: [CardView] = []
     private var springs: [Spring] = []
     private var motion: Timer?
+    private var hidden = false
 
     private lazy var panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: 144),
                                      styleMask: [.borderless, .nonactivatingPanel],
@@ -770,6 +771,29 @@ final class App: NSObject, NSApplicationDelegate {
 
         poll()
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in self.poll() }
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil, queue: .main) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self.setHidden(app?.bundleIdentifier == cmuxBundleID)
+        }
+        setHidden(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == cmuxBundleID)
+    }
+
+    /// The overlay reports on sessions the user cannot see. In cmux they are
+    /// already on screen, so there it only covers them up.
+    private func setHidden(_ hide: Bool) {
+        guard hide != hidden else { return }
+        hidden = hide
+        if !hide { orb.isPaused = false }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = hide ? 0.32 : 0.24
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            self.panel.animator().alphaValue = hide ? 0 : 1
+        }, completionHandler: {
+            if self.hidden { self.orb.isPaused = true }
+        })
     }
 
     @objc private func toggle() {

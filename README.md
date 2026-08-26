@@ -55,6 +55,13 @@ The shader is a string in `orb.swift`. The numbers worth turning:
 | `dt * 11.0` | Ball brightness. |
 | `s.w * 0.62` | Ball size relative to its lobe. |
 
+## Auto-hide
+
+While cmux is the frontmost application the overlay fades out, and it fades
+back in as soon as focus moves elsewhere. `setHidden` in `AppState` drives it,
+off `NSWorkspace.didActivateApplicationNotification`; the Metal view is paused
+once the fade completes.
+
 ## Known limits
 
 - Sessions with a cwd over 200 characters show no message: those transcript
