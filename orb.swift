@@ -151,46 +151,55 @@ struct Row {
 
 let cmuxBundleID = "com.cmuxterm.app"
 
-/// Walks `cmux tree` for the surface whose controlling tty matches, returning
-/// the UUIDs needed to focus it. UUIDs rather than the short refs, because refs
-/// are positional and shift as workspaces are reordered.
-func cmuxTarget(tree: String, tty: String) -> (window: String, workspace: String, pane: String)? {
-    let kinds = ["window", "workspace", "pane", "surface"]
-    var window: String?, workspace: String?, pane: String?
-
-    for line in tree.split(separator: "\n") {
-        let tokens = line.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard let kind = tokens.first(where: { kinds.contains($0) }),
-              let i = tokens.firstIndex(of: kind), tokens.count > i + 2 else { continue }
-        let uuid = tokens[i + 2]
-        switch kind {
-        case "window":    window = uuid
-        case "workspace": workspace = uuid
-        case "pane":      pane = uuid
-        default:
-            guard tokens.contains("tty=\(tty)"),
-                  let w = window, let ws = workspace, let p = pane else { continue }
-            return (w, ws, p)
-        }
-    }
-    return nil
+/// One cmux tab. `sessionID` is the Claude session cmux resumed into it, which
+/// cmux calls the resume binding's checkpoint id — it equals the session id
+/// `claude agents --json` reports, so the match is an identity, not a heuristic.
+struct CmuxSurface {
+    let id: String
+    let paneID: String
+    let sessionID: String
 }
 
-/// Focuses the cmux surface running this session, matched by controlling tty.
+/// Decodes the workspace UUIDs out of `cmux rpc system.tree`.
+func cmuxWorkspaces(tree: Data) -> [String] {
+    guard let root = try? JSONSerialization.jsonObject(with: tree) as? [String: Any],
+          let windows = root["windows"] as? [[String: Any]] else { return [] }
+    return windows.flatMap { ($0["workspaces"] as? [[String: Any]] ?? []) }
+                  .compactMap { $0["id"] as? String }
+}
+
+/// Decodes `cmux rpc surface.list`, keeping only surfaces bound to a session.
+func cmuxSurfaces(list: Data) -> [CmuxSurface] {
+    guard let root = try? JSONSerialization.jsonObject(with: list) as? [String: Any],
+          let surfaces = root["surfaces"] as? [[String: Any]] else { return [] }
+    return surfaces.compactMap { surface in
+        guard let id = surface["id"] as? String,
+              let pane = surface["pane_id"] as? String,
+              let binding = surface["resume_binding"] as? [String: Any],
+              let session = binding["checkpoint_id"] as? String else { return nil }
+        return CmuxSurface(id: id, paneID: pane, sessionID: session)
+    }
+}
+
+/// Focuses the exact cmux tab running this session.
+///
+/// `surface.focus` selects the tab and switches to its workspace; it leaves
+/// keyboard focus on whichever pane already had it, so `pane.focus` follows.
 /// Resolved on click rather than on every poll — fresher, and free when unused.
-/// Sessions running outside cmux resolve to nothing and the click is a no-op.
-/// Ceiling: focuses the pane, so a target sharing a pane with other tabs lands
-/// on whichever tab that pane has selected.
-func focusInCmux(pid: Int) {
+/// Sessions running outside cmux match nothing and the click is a no-op.
+func focusInCmux(sessionID: String) {
     DispatchQueue.global(qos: .userInitiated).async {
-        guard let tty = shell("ps -o tty= -p \(pid)")?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !tty.isEmpty, tty != "??",
-              let tree = shell("cmux tree --all --id-format both"),
-              let t = cmuxTarget(tree: tree, tty: tty) else { return }
-        _ = shell("cmux focus-window --window \(t.window)"
-                  + " && cmux select-workspace --workspace \(t.workspace)"
-                  + " && cmux focus-pane --pane \(t.pane)")
-        activateCmux()
+        guard let tree = shell("cmux rpc system.tree")?.data(using: .utf8) else { return }
+        for workspace in cmuxWorkspaces(tree: tree) {
+            guard let list = shell("cmux rpc surface.list '{\"workspace_id\":\"\(workspace)\"}'")?
+                    .data(using: .utf8),
+                  let hit = cmuxSurfaces(list: list).first(where: { $0.sessionID == sessionID })
+            else { continue }
+            _ = shell("cmux rpc surface.focus '{\"surface_id\":\"\(hit.id)\"}'"
+                      + " && cmux rpc pane.focus '{\"pane_id\":\"\(hit.paneID)\"}'")
+            activateCmux()
+            return
+        }
     }
 }
 
@@ -379,7 +388,7 @@ final class OrbView: MTKView, MTKViewDelegate {
 /// Clicking jumps to the session's terminal. This consumes mouseDown, so the
 /// window is dragged by the orb or the gaps, not by a card.
 final class CardView: NSVisualEffectView {
-    var pid = 0
+    var sessionID = ""
     private var hovering = false
 
     /// .activeAlways because the overlay is never the active app, and
@@ -411,13 +420,13 @@ final class CardView: NSVisualEffectView {
         layer?.borderColor = NSColor.white.withAlphaComponent(0.30).cgColor
     }
 
-    override func mouseDown(with event: NSEvent) { focusInCmux(pid: pid) }
+    override func mouseDown(with event: NSEvent) { focusInCmux(sessionID: sessionID) }
 }
 
 func card(_ row: Row, width: CGFloat) -> NSView {
     let height: CGFloat = 46
     let view = CardView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-    view.pid = row.session.pid
+    view.sessionID = row.session.sessionId
     view.material = .hudWindow
     view.state = .active
     view.blendingMode = .behindWindow
@@ -465,21 +474,23 @@ if CommandLine.arguments.contains("--selftest") {
     precondition(swirlSpeed(busy: 3) > swirlSpeed(busy: 1))
     precondition(swirlSpeed(busy: 99) == swirlSpeed(busy: 6))                // capped
 
-    let tree = """
-    window window:1 79415DD5-7BA9-44A7-A626-EC73DC837406 [current]
-    ├── workspace workspace:1 19CE6FB1-912D-4B25-996C-0F2DCB36ACD3 "packages gifting"
-    │   ├── pane pane:4 43043803-4A47-464C-B979-3446448BE734
-    │   │   └── surface surface:2 A161D7EB-8614-4D44-A7F8-05333D3EAEA1 [terminal] "one" tty=ttys002
-    │   └── pane pane:1 B61B491E-06F7-4433-9201-55FB4C7DF137
-    │       └── surface surface:1 88FAAD9D-E611-4314-932D-DFC1A453312A [terminal] "two" tty=ttys001
-    └── workspace workspace:4 AF27859D-4B28-461E-9875-4901755558CF "orb"
-        └── pane pane:7 0C95979B-0BB8-43F1-A522-4078EEDA7D4C [focused]
-            └── surface surface:7 55C2D997-88C9-4177-8268-6563A6554726 [terminal] "three" tty=ttys006
-    """
-    precondition(cmuxTarget(tree: tree, tty: "ttys001")?.pane == "B61B491E-06F7-4433-9201-55FB4C7DF137")
-    precondition(cmuxTarget(tree: tree, tty: "ttys006")?.workspace == "AF27859D-4B28-461E-9875-4901755558CF")
-    precondition(cmuxTarget(tree: tree, tty: "ttys006")?.window == "79415DD5-7BA9-44A7-A626-EC73DC837406")
-    precondition(cmuxTarget(tree: tree, tty: "ttys999") == nil)
+    let tree = Data("""
+    {"windows": [{"id": "W1", "workspaces": [{"id": "WS1"}, {"id": "WS2"}]}]}
+    """.utf8)
+    precondition(cmuxWorkspaces(tree: tree) == ["WS1", "WS2"])
+    precondition(cmuxWorkspaces(tree: Data("{}".utf8)).isEmpty)
+
+    let list = Data("""
+    {"surfaces": [
+      {"id": "S1", "pane_id": "P1", "resume_binding": {"checkpoint_id": "sess-a"}},
+      {"id": "S2", "pane_id": "P2", "resume_binding": null},
+      {"id": "S3", "pane_id": "P3"}
+    ]}
+    """.utf8)
+    precondition(cmuxSurfaces(list: list).count == 1)
+    precondition(cmuxSurfaces(list: list).first?.sessionID == "sess-a")
+    precondition(cmuxSurfaces(list: list).first?.paneID == "P1")
+
     precondition(NSWorkspace.shared.urlForApplication(withBundleIdentifier: cmuxBundleID) != nil,
                  "cmux not installed under the expected bundle id")
 

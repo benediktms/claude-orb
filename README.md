@@ -30,9 +30,10 @@ right-click quits.
 - **Latest message per session:** the tail of that session's transcript at
   `~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl`. Text only; the entry
   format is internal to Claude Code, so every step fails soft.
-- **Click to jump:** matches the session's pid to a cmux surface by controlling
-  tty (`ps -o tty=` against `cmux tree`), then focuses window, workspace, pane.
-  A session outside cmux is a no-op.
+- **Click to jump:** cmux records the session id it resumed a tab into, as that
+  tab's resume-binding checkpoint id. Matching it against `sessionId` is an
+  identity, so `cmux rpc surface.focus` lands on the exact tab, and
+  `pane.focus` moves keyboard focus to it. A session outside cmux is a no-op.
 
 ## Tuning the orb
 
@@ -51,7 +52,5 @@ The shader is a string in `orb.swift`. The numbers worth turning:
 
 - Sessions with a cwd over 200 characters show no message: those transcript
   paths are stored truncated and hashed, which this does not reproduce.
-- Clicking focuses a cmux *pane*, so a session sharing a pane with other tabs
-  lands on whichever tab that pane has selected.
 - Status is only as fresh as the 2s poll. Claude Code's `Notification` hook
   (`permission_prompt`) would cut that to sub-second if it ever matters.
