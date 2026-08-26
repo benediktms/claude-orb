@@ -81,6 +81,18 @@ func swirlSpeed(busy: Int) -> Float {
     0.12 + 0.50 * Float(min(busy, 6))
 }
 
+/// Lobe drift. Idle is one nearly round ball; each busy session pushes the
+/// lobes further apart. Capped so the blob never breaks into separate balls.
+func lobeSpread(busy: Int) -> Float {
+    0.22 + 0.024 * Float(min(busy, 5))
+}
+
+/// How fast the lobes orbit. Faster than the interior swirl, because a
+/// silhouette that takes a minute to change does not read as moving at all.
+func lobeRate(busy: Int) -> Float {
+    1.6 + 0.35 * Float(min(busy, 5))
+}
+
 /// The orb is always Claude's colour — it identifies the app, it does not
 /// report status. Status is carried by the per-session card icons.
 let claudeOrange = NSColor(srgbRed: 0.85, green: 0.46, blue: 0.30, alpha: 1)
@@ -233,8 +245,8 @@ func activateCmux() {
 
 // MARK: - Shader
 
-/// uv arrives in [-1,1] across the (square) view. The sphere occupies 0.68 of
-/// that, leaving room for the outer glow.
+/// uv arrives in [-1,1] across the (square) view. The blob occupies roughly
+/// 0.66 of that, leaving room for the outer glow.
 let shaderSource = """
 #include <metal_stdlib>
 using namespace metal;
@@ -242,6 +254,8 @@ using namespace metal;
 struct Uniforms {
     float4 tint;
     float  time;
+    float  lobeTime;
+    float  spread;
 };
 
 struct VOut {
@@ -275,6 +289,25 @@ static inline float fbm(float2 p) {
     return sum / 0.875;
 }
 
+static inline float smin(float a, float b, float k) {
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+// Four lobes orbiting the centre, fused by a polynomial smooth minimum, so the
+// silhouette itself deforms. Signed distance, zero at the surface; `spread` is
+// how far the lobes drift, which is what agitation looks like.
+static inline float blob(float2 p, float t, float spread) {
+    float d = 1e9;
+    for (int i = 0; i < 4; ++i) {
+        float f = float(i);
+        float a = t * (0.31 + 0.11 * f) + 1.57 * f;
+        float2 c = spread * float2(cos(a), sin(a * 1.27 + 0.7));
+        d = smin(d, length(p - c) - (0.74 - 0.08 * f), 0.20);
+    }
+    return d;
+}
+
 // Sine displacement of the sample domain — this is what makes it swirl
 // rather than merely drift.
 static inline float2 warp(float2 p, float t) {
@@ -284,13 +317,20 @@ static inline float2 warp(float2 p, float t) {
 }
 
 fragment float4 fmain(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {
-    float2 sp = in.uv / 0.68;          // sphere space: |sp| == 1 at the limb
-    float  r  = length(sp);
+    float2 sp = in.uv / 0.66;          // sphere space: the surface sits near |sp| == 1
+    float  sd = blob(sp, u.lobeTime, u.spread);
+    float  r  = 1.0 + sd;
 
     float3 tint = u.tint.rgb;
 
-    float  z   = sqrt(max(0.0, 1.0 - r * r));              // sphere normal.z
-    float3 nrm = float3(sp, z);
+    // Height field over the blob, so every lobe reads as its own bulge. The
+    // horizontal normal follows the distance gradient rather than the radius,
+    // which is what keeps the shading attached to a non-circular silhouette.
+    float  z = sqrt(max(0.0, 1.0 - r * r));
+    float2 e = float2(0.012, 0.0);
+    float2 g = float2(blob(sp + e.xy, u.lobeTime, u.spread) - blob(sp - e.xy, u.lobeTime, u.spread),
+                      blob(sp + e.yx, u.lobeTime, u.spread) - blob(sp - e.yx, u.lobeTime, u.spread));
+    float3 nrm = normalize(float3(normalize(g + 1e-9) * r, max(z, 1e-4)));
     float3 L   = normalize(float3(-0.42, 0.70, 0.58));     // lit from the upper left
 
     // Frosted-glass ball: white where the light hits, the tint concentrated on
@@ -311,7 +351,7 @@ fragment float4 fmain(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) 
     // One continuous alpha across body and halo. Fading the body out *before*
     // the halo begins leaves a transparent annulus, which reads as a black ring.
     float core = smoothstep(1.0, 0.93, r);
-    float halo = 0.26 * pow(clamp(1.0 - (r - 0.93) / 0.52, 0.0, 1.0), 2.6);
+    float halo = 0.26 * pow(clamp(1.0 - (r - 0.93) / 0.40, 0.0, 1.0), 2.6);
     float a = core + halo * (1.0 - core);
     float3 c = mix(mix(tint, float3(1.0), 0.55), body, core / max(a, 1e-4));
     return float4(c * a, a);
@@ -321,6 +361,8 @@ fragment float4 fmain(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) 
 struct Uniforms {
     var tint = simd_float4()
     var time: Float = 0
+    var lobeTime: Float = 0
+    var spread: Float = 0
 }
 
 // MARK: - Orb view
@@ -333,6 +375,11 @@ final class OrbView: MTKView, MTKViewDelegate {
     private var phase: Float = 0            // accumulated, so speed can change without a jump
     private var speed = swirlSpeed(busy: 0)
     private var targetSpeed = swirlSpeed(busy: 0)
+    private var spread = lobeSpread(busy: 0)
+    private var targetSpread = lobeSpread(busy: 0)
+    private var lobePhase: Float = 0
+    private var lobeSpeed = lobeRate(busy: 0)
+    private var targetLobeSpeed = lobeRate(busy: 0)
 
     init(frame: NSRect) {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -357,7 +404,11 @@ final class OrbView: MTKView, MTKViewDelegate {
 
     override var isOpaque: Bool { false }
 
-    func setBusy(_ count: Int) { targetSpeed = swirlSpeed(busy: count) }
+    func setBusy(_ count: Int) {
+        targetSpeed = swirlSpeed(busy: count)
+        targetSpread = lobeSpread(busy: count)
+        targetLobeSpeed = lobeRate(busy: count)
+    }
 
     required init(coder: NSCoder) { fatalError() }
 
@@ -388,9 +439,12 @@ final class OrbView: MTKView, MTKViewDelegate {
         let dt = Float(min(now - lastFrame, 0.1))   // clamped so a stall cannot jump the phase
         lastFrame = now
         speed += (targetSpeed - speed) * 0.04       // ease into the new velocity
+        spread += (targetSpread - spread) * 0.04
+        lobeSpeed += (targetLobeSpeed - lobeSpeed) * 0.04
         phase += dt * speed
+        lobePhase += dt * lobeSpeed
 
-        var u = Uniforms(tint: tint, time: phase)
+        var u = Uniforms(tint: tint, time: phase, lobeTime: lobePhase, spread: spread)
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -531,6 +585,11 @@ if CommandLine.arguments.contains("--selftest") {
     precondition(swirlSpeed(busy: 0) > 0)                                    // idle still swirls
     precondition(swirlSpeed(busy: 3) > swirlSpeed(busy: 1))
     precondition(swirlSpeed(busy: 99) == swirlSpeed(busy: 6))                // capped
+    precondition(lobeSpread(busy: 0) > 0)
+    precondition(lobeSpread(busy: 3) > lobeSpread(busy: 1))
+    precondition(lobeSpread(busy: 99) == lobeSpread(busy: 5))
+    precondition(lobeRate(busy: 0) > swirlSpeed(busy: 0))
+    precondition(lobeRate(busy: 99) == lobeRate(busy: 5))
 
     var spring = Spring(value: 0, target: 1, delay: 0.1)
     spring.step(1.0 / 60)
