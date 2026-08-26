@@ -142,9 +142,20 @@ func latestMessage(_ session: Session) -> String? {
     return nil
 }
 
+/// "<repo> <branch>" for the session's working directory, nil outside a repo.
+/// One `rev-parse` yields both; a detached HEAD reports "HEAD" as the branch.
+func gitContext(_ cwd: String) -> String? {
+    let escaped = cwd.replacingOccurrences(of: "'", with: "'\\''")
+    guard let out = shell("git -C '\(escaped)' rev-parse --show-toplevel --abbrev-ref HEAD 2>/dev/null") else { return nil }
+    let lines = out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+    guard lines.count == 2, let repo = lines[0].split(separator: "/").last, !lines[1].isEmpty else { return nil }
+    return "\(repo)  \(lines[1])"
+}
+
 struct Row {
     let session: Session
     let message: String?
+    let git: String?
 }
 
 // MARK: - Jumping to a session in cmux
@@ -424,7 +435,7 @@ final class CardView: NSVisualEffectView {
 }
 
 func card(_ row: Row, width: CGFloat) -> NSView {
-    let height: CGFloat = 46
+    let height: CGFloat = 60
     let view = CardView(frame: NSRect(x: 0, y: 0, width: width, height: height))
     view.sessionID = row.session.sessionId
     view.material = .hudWindow
@@ -441,14 +452,23 @@ func card(_ row: Row, width: CGFloat) -> NSView {
     view.addSubview(icon)
 
     let textWidth = width - 14 - 44
+    let centringLift: CGFloat = row.git == nil ? 9 : 0
+    if let git = row.git {
+        let context = NSTextField(labelWithString: git.truncated(34))
+        context.frame = NSRect(x: 14, y: 38, width: textWidth, height: 14)
+        context.font = .monospacedSystemFont(ofSize: 10, weight: .medium)
+        context.textColor = .tertiaryLabelColor
+        view.addSubview(context)
+    }
+
     let title = NSTextField(labelWithString: (row.message ?? row.session.name).truncated(34))
-    title.frame = NSRect(x: 14, y: 23, width: textWidth, height: 16)
+    title.frame = NSRect(x: 14, y: 21 + centringLift, width: textWidth, height: 16)
     title.font = .systemFont(ofSize: 12, weight: .semibold)
     title.textColor = .white
     view.addSubview(title)
 
     let subtitle = NSTextField(labelWithString: row.session.label)
-    subtitle.frame = NSRect(x: 14, y: 7, width: textWidth, height: 14)
+    subtitle.frame = NSRect(x: 14, y: 5 + centringLift, width: textWidth, height: 14)
     subtitle.font = .systemFont(ofSize: 11)
     subtitle.textColor = .secondaryLabelColor
     view.addSubview(subtitle)
@@ -473,6 +493,9 @@ if CommandLine.arguments.contains("--selftest") {
     precondition(swirlSpeed(busy: 0) > 0)                                    // idle still swirls
     precondition(swirlSpeed(busy: 3) > swirlSpeed(busy: 1))
     precondition(swirlSpeed(busy: 99) == swirlSpeed(busy: 6))                // capped
+
+    precondition(gitContext("/Users") == nil)
+    precondition(gitContext(FileManager.default.currentDirectoryPath)?.hasPrefix("claude-orb") == true)
 
     let tree = Data("""
     {"windows": [{"id": "W1", "workspaces": [{"id": "WS1"}, {"id": "WS2"}]}]}
@@ -511,7 +534,7 @@ final class App: NSObject, NSApplicationDelegate {
     private let width: CGFloat = 320
     private let orbSize: CGFloat = 110
     private let controls: CGFloat = 34
-    private let cardHeight: CGFloat = 46
+    private let cardHeight: CGFloat = 60
     private let gap: CGFloat = 8
 
     private var rows: [Row] = []
@@ -578,7 +601,8 @@ final class App: NSObject, NSApplicationDelegate {
 
     private func poll() {
         DispatchQueue.global(qos: .utility).async {
-            let rows = liveSessions().map { Row(session: $0, message: latestMessage($0)) }
+            let rows = liveSessions().map { Row(session: $0, message: latestMessage($0),
+                                              git: gitContext($0.cwd)) }
             DispatchQueue.main.async {
                 self.rows = rows
                 self.layout()
@@ -593,7 +617,7 @@ final class App: NSObject, NSApplicationDelegate {
         // Rebuilding drops the pointer's hover state, so only rebuild on a
         // real change — otherwise the highlight would blink every poll.
         let signature = rows.map { "\($0.session.pid)|\($0.session.status)|"
-                                 + "\($0.session.waitingFor ?? "")|\($0.message ?? "")" }
+                                 + "\($0.session.waitingFor ?? "")|\($0.message ?? "")|\($0.git ?? "")" }
             .joined(separator: ";") + "|\(expanded)"
         if signature == rendered { return }
         rendered = signature

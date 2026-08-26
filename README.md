@@ -27,6 +27,8 @@ right-click quits.
 - **Status and roster:** `claude agents --json`, polled every 2s. Covers every
   live session for the current user with no registration — `status` is
   `idle` / `busy` / `waiting`, and `waitingFor` names the blocker.
+- **Repo and branch:** one `git rev-parse --show-toplevel --abbrev-ref HEAD`
+  against the session's cwd. Sessions outside a repo omit the line.
 - **Latest message per session:** the tail of that session's transcript at
   `~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl`. Text only; the entry
   format is internal to Claude Code, so every step fails soft.
