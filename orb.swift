@@ -258,7 +258,7 @@ let shaderSource = """
 using namespace metal;
 
 constant float tight = 3.0;          // lobe falloff; lower fuses them more
-constant float coreRadius = 0.74;
+constant float coreRadius = 0.68;
 constant float bound = 1.70;         // encloses every lobe, so the march can stop
 constant int   steps = 48;
 constant int   maxLobes = 6;
@@ -295,7 +295,7 @@ static inline float4 lobe(int i, float t, float spread) {
     return float4(orbit * cos(a) * cos(b),
                   orbit * sin(a),
                   orbit * cos(a) * sin(b),
-                  0.70 - 0.03 * f);
+                  0.60 - 0.03 * f);
 }
 
 // Lobe centres for this frame, relaxed so no two balls overlap. Purely a
@@ -325,7 +325,7 @@ static inline int placeLobes(float t, float spread, int count, thread float4 *s)
     // Keep them inside the shell, or the repulsion would eventually eject one.
     for (int i = 0; i < n; ++i) {
         float r = length(s[i].xyz);
-        if (r > 0.78) { s[i].xyz *= 0.78 / r; }
+        if (r > 0.70) { s[i].xyz *= 0.70 / r; }
     }
     return n;
 }
