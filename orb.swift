@@ -19,7 +19,7 @@ enum Orb: CaseIterable {
     var color: NSColor {
         switch self {
         case .waiting: return NSColor(srgbRed: 1.00, green: 0.64, blue: 0.16, alpha: 1)
-        case .busy:    return NSColor(srgbRed: 0.42, green: 0.44, blue: 0.95, alpha: 1)
+        case .busy:    return NSColor(srgbRed: 0.20, green: 0.56, blue: 0.98, alpha: 1)
         case .idle:    return NSColor(srgbRed: 0.20, green: 0.78, blue: 0.45, alpha: 1)
         case .none:    return NSColor(srgbRed: 0.46, green: 0.47, blue: 0.54, alpha: 1)
         }
