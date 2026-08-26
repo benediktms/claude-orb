@@ -307,7 +307,11 @@ static inline float3 lobes(float2 p, float t, float spread) {
         G -= 2.0 * s * w * d;
     }
     F = max(F, 1e-8);
-    return float3(1.0 + log(F) / tight, G / (F * tight));
+    // Four overlapping lobes push the sum above the surface threshold, so the
+    // height is normalised by that bound. Clamping it instead pins the middle
+    // to one value, which renders as a flat, pressed-in top.
+    float ceiling = 1.0 + log(4.0) / tight;
+    return float3(1.0 + log(F) / tight, G / (F * tight)) / ceiling;
 }
 
 // Sine displacement of the sample domain — this is what makes it swirl
@@ -321,9 +325,8 @@ static inline float2 warp(float2 p, float t) {
 fragment float4 fmain(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {
     float2 sp = in.uv / 0.58;          // blob space: the surface sits at r == 1
     float3 fld = lobes(sp, u.lobeTime, u.spread);
-    float  hgt = min(fld.x, 1.0);
-    float  z   = sqrt(max(0.0, hgt));
-    float  r   = sqrt(max(0.0, 1.0 - hgt));
+    float  z = sqrt(max(0.0, fld.x));
+    float  r = sqrt(max(0.0, 1.0 - fld.x));
 
     float3 tint = u.tint.rgb;
 
@@ -341,9 +344,9 @@ fragment float4 fmain(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) 
     float2 dom = sp * 1.1 / (0.6 + 0.4 * z);               // stretch toward the limb
     float  n   = fbm(warp(dom * 0.55, u.time)) - 0.5;
 
-    float k = clamp(0.30 + 0.62 * (1.0 - diff) + 0.55 * fres + n * 0.30, 0.0, 1.0);
+    float k = clamp(0.16 + 0.78 * (1.0 - diff) + 0.55 * fres + n * 0.30, 0.0, 1.0);
     float3 body = mix(float3(1.0), tint, k * 0.96);
-    body += pow(diff, 9.0) * 0.12;                         // broad, soft sheen — not a hard specular
+    body += pow(diff, 5.0) * 0.22;                         // broad, soft sheen — not a hard specular
 
     // One continuous alpha across body and halo. Fading the body out *before*
     // the halo begins leaves a transparent annulus, which reads as a black ring.

@@ -49,7 +49,7 @@ The shader is a string in `orb.swift`. The numbers worth turning:
 | `lobeRate(busy:)` | How fast the lobes orbit. Below roughly 1.0 the silhouette stops reading as moving. |
 | `0.80 - 0.05 * f` | Lobe radii. Raising the base grows the orb; a larger decrement makes the lobes less equal. |
 | `tight` | Lobe falloff. Higher separates the lobes, lower fuses them into one ball. |
-| `0.30 + 0.62 * (1.0 - diff)` | Tint everywhere, then how much more collects on the unlit side. |
+| `0.16 + 0.78 * (1.0 - diff)` | Tint everywhere, then how much more collects on the unlit side. |
 | `0.55 * fres` | How much tint collects at the rim. |
 | `n * 0.30` | Noise strength. |
 | `warp(dom * 0.55, …)` | Noise feature size — lower is larger and softer. |
