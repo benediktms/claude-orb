@@ -84,7 +84,7 @@ func swirlSpeed(busy: Int) -> Float {
 /// Lobe drift. Idle is one nearly round ball; each busy session pushes the
 /// lobes further apart. Capped so the blob never breaks into separate balls.
 func lobeSpread(busy: Int) -> Float {
-    0.22 + 0.024 * Float(min(busy, 5))
+    0.30 + 0.020 * Float(min(busy, 5))
 }
 
 /// How fast the lobes orbit. Faster than the interior swirl, because a
@@ -246,7 +246,7 @@ func activateCmux() {
 // MARK: - Shader
 
 /// uv arrives in [-1,1] across the (square) view. The blob occupies roughly
-/// 0.66 of that, leaving room for the outer glow.
+/// 0.58 of that, leaving room for the outer glow.
 let shaderSource = """
 #include <metal_stdlib>
 using namespace metal;
@@ -289,23 +289,25 @@ static inline float fbm(float2 p) {
     return sum / 0.875;
 }
 
-static inline float smin(float a, float b, float k) {
-    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
-    return mix(b, a, h) - k * h * (1.0 - h);
-}
-
-// Four lobes orbiting the centre, fused by a polynomial smooth minimum, so the
-// silhouette itself deforms. Signed distance, zero at the surface; `spread` is
-// how far the lobes drift, which is what agitation looks like.
-static inline float blob(float2 p, float t, float spread) {
-    float d = 1e9;
+// Four Gaussian lobes orbiting the centre; their densities add, so the
+// silhouette fuses and deforms. Returns the squared height of the surface
+// above the viewing plane in x, and the gradient of that height in yz.
+static inline float3 lobes(float2 p, float t, float spread) {
+    const float tight = 3.0;
+    float  F = 0.0;
+    float2 G = float2(0.0);
     for (int i = 0; i < 4; ++i) {
-        float f = float(i);
-        float a = t * (0.31 + 0.11 * f) + 1.57 * f;
-        float2 c = spread * float2(cos(a), sin(a * 1.27 + 0.7));
-        d = smin(d, length(p - c) - (0.74 - 0.08 * f), 0.20);
+        float  f = float(i);
+        float  a = t * (0.31 + 0.11 * f) + 1.5708 * f;
+        float2 d = p - spread * float2(cos(a), sin(a * 1.27 + 0.7));
+        float  radius = 0.80 - 0.05 * f;
+        float  s = tight / (radius * radius);
+        float  w = exp(-s * dot(d, d));
+        F += w;
+        G -= 2.0 * s * w * d;
     }
-    return d;
+    F = max(F, 1e-8);
+    return float3(1.0 + log(F) / tight, G / (F * tight));
 }
 
 // Sine displacement of the sample domain — this is what makes it swirl
@@ -317,20 +319,15 @@ static inline float2 warp(float2 p, float t) {
 }
 
 fragment float4 fmain(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {
-    float2 sp = in.uv / 0.66;          // sphere space: the surface sits near |sp| == 1
-    float  sd = blob(sp, u.lobeTime, u.spread);
-    float  r  = 1.0 + sd;
+    float2 sp = in.uv / 0.58;          // blob space: the surface sits at r == 1
+    float3 fld = lobes(sp, u.lobeTime, u.spread);
+    float  hgt = min(fld.x, 1.0);
+    float  z   = sqrt(max(0.0, hgt));
+    float  r   = sqrt(max(0.0, 1.0 - hgt));
 
     float3 tint = u.tint.rgb;
 
-    // Height field over the blob, so every lobe reads as its own bulge. The
-    // horizontal normal follows the distance gradient rather than the radius,
-    // which is what keeps the shading attached to a non-circular silhouette.
-    float  z = sqrt(max(0.0, 1.0 - r * r));
-    float2 e = float2(0.012, 0.0);
-    float2 g = float2(blob(sp + e.xy, u.lobeTime, u.spread) - blob(sp - e.xy, u.lobeTime, u.spread),
-                      blob(sp + e.yx, u.lobeTime, u.spread) - blob(sp - e.yx, u.lobeTime, u.spread));
-    float3 nrm = normalize(float3(normalize(g + 1e-9) * r, max(z, 1e-4)));
+    float3 nrm = normalize(float3(-normalize(fld.yz + 1e-9) * r, max(z, 1e-4)));
     float3 L   = normalize(float3(-0.42, 0.70, 0.58));     // lit from the upper left
 
     // Frosted-glass ball: white where the light hits, the tint concentrated on
@@ -344,14 +341,14 @@ fragment float4 fmain(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) 
     float2 dom = sp * 1.1 / (0.6 + 0.4 * z);               // stretch toward the limb
     float  n   = fbm(warp(dom * 0.55, u.time)) - 0.5;
 
-    float k = clamp(0.80 * (1.0 - diff) + 0.55 * fres + n * 0.30, 0.0, 1.0);
+    float k = clamp(0.30 + 0.62 * (1.0 - diff) + 0.55 * fres + n * 0.30, 0.0, 1.0);
     float3 body = mix(float3(1.0), tint, k * 0.96);
     body += pow(diff, 9.0) * 0.12;                         // broad, soft sheen — not a hard specular
 
     // One continuous alpha across body and halo. Fading the body out *before*
     // the halo begins leaves a transparent annulus, which reads as a black ring.
     float core = smoothstep(1.0, 0.93, r);
-    float halo = 0.26 * pow(clamp(1.0 - (r - 0.93) / 0.40, 0.0, 1.0), 2.6);
+    float halo = 0.34 * pow(clamp(1.0 - (r - 0.93) / 0.40, 0.0, 1.0), 2.6);
     float a = core + halo * (1.0 - core);
     float3 c = mix(mix(tint, float3(1.0), 0.55), body, core / max(a, 1e-4));
     return float4(c * a, a);

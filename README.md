@@ -47,9 +47,9 @@ The shader is a string in `orb.swift`. The numbers worth turning:
 | `swirlSpeed(busy:)` | Interior swirl velocity. Idle is slow but never still. |
 | `lobeSpread(busy:)` | How far the four lobes drift from centre — the amount of deformation. |
 | `lobeRate(busy:)` | How fast the lobes orbit. Below roughly 1.0 the silhouette stops reading as moving. |
-| `0.74 - 0.08 * f` | Lobe radii. Raising the base grows the orb; a larger decrement makes the lobes less equal. |
-| `smin(…, 0.20)` | Fusion softness. Lower pinches the waists, higher blends the lobes into one ball. |
-| `0.80 * (1.0 - diff)` | How much tint collects on the unlit side. |
+| `0.80 - 0.05 * f` | Lobe radii. Raising the base grows the orb; a larger decrement makes the lobes less equal. |
+| `tight` | Lobe falloff. Higher separates the lobes, lower fuses them into one ball. |
+| `0.30 + 0.62 * (1.0 - diff)` | Tint everywhere, then how much more collects on the unlit side. |
 | `0.55 * fres` | How much tint collects at the rim. |
 | `n * 0.30` | Noise strength. |
 | `warp(dom * 0.55, …)` | Noise feature size — lower is larger and softer. |
