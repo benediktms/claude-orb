@@ -400,6 +400,29 @@ final class OrbView: MTKView, MTKViewDelegate {
     }
 }
 
+// MARK: - Spring
+
+/// A damped spring on one scalar, integrated with semi-implicit Euler. Damping
+/// sits below critical, so a card overshoots its slot and settles back into it.
+/// `delay` staggers a card behind the one before it.
+struct Spring {
+    static let stiffness: CGFloat = 280
+    static let damping: CGFloat = 18
+
+    var value: CGFloat
+    var target: CGFloat
+    var velocity: CGFloat = 0
+    var delay: CGFloat = 0
+
+    mutating func step(_ dt: CGFloat) {
+        if delay > 0 { delay -= dt; return }
+        velocity += (Spring.stiffness * (target - value) - Spring.damping * velocity) * dt
+        value += velocity * dt
+    }
+
+    var settled: Bool { delay <= 0 && abs(target - value) < 0.001 && abs(velocity) < 0.001 }
+}
+
 // MARK: - Session card
 
 /// Clicking jumps to the session's terminal. This consumes mouseDown, so the
@@ -440,7 +463,7 @@ final class CardView: NSVisualEffectView {
     override func mouseDown(with event: NSEvent) { focusInCmux(sessionID: sessionID) }
 }
 
-func card(_ row: Row, width: CGFloat) -> NSView {
+func card(_ row: Row, width: CGFloat) -> CardView {
     let height: CGFloat = 60
     let view = CardView(frame: NSRect(x: 0, y: 0, width: width, height: height))
     view.sessionID = row.session.sessionId
@@ -509,6 +532,14 @@ if CommandLine.arguments.contains("--selftest") {
     precondition(swirlSpeed(busy: 3) > swirlSpeed(busy: 1))
     precondition(swirlSpeed(busy: 99) == swirlSpeed(busy: 6))                // capped
 
+    var spring = Spring(value: 0, target: 1, delay: 0.1)
+    spring.step(1.0 / 60)
+    precondition(spring.value == 0)
+    var peak: CGFloat = 0
+    for _ in 0..<600 { spring.step(1.0 / 60); peak = max(peak, spring.value) }
+    precondition(peak > 1.05)
+    precondition(spring.settled && abs(spring.value - 1) < 0.001)
+
     precondition(gitContext("/Users") == nil)
     precondition(gitContext(FileManager.default.currentDirectoryPath)?.repo == "claude-orb")
     precondition(gitContext(FileManager.default.currentDirectoryPath)?.branch.isEmpty == false)
@@ -556,7 +587,9 @@ final class App: NSObject, NSApplicationDelegate {
     private var rows: [Row] = []
     private var expanded = true
     private var rendered = ""   // signature of what the cards currently show
-    private var toggling = false
+    private var cardsFromOrbUpward: [CardView] = []
+    private var springs: [Spring] = []
+    private var motion: Timer?
 
     private lazy var panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: 144),
                                      styleMask: [.borderless, .nonactivatingPanel],
@@ -611,10 +644,53 @@ final class App: NSObject, NSApplicationDelegate {
 
     @objc private func toggle() {
         expanded.toggle()
-        toggling = true
         chevron.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.up",
                                 accessibilityDescription: nil)
-        layout()
+        retarget()
+    }
+
+    /// Cards nearest the orb lead on the way out and trail on the way back, so
+    /// the stack unrolls and rolls up rather than moving as a block.
+    private func retarget() {
+        for i in springs.indices {
+            springs[i].target = expanded ? 1 : 0
+            springs[i].delay = 0.035 * CGFloat(expanded ? i : springs.count - 1 - i)
+        }
+        guard motion == nil else { return }
+        motion = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in self.step() }
+    }
+
+    private func step() {
+        var running = false
+        for i in springs.indices {
+            springs[i].step(1.0 / 60)
+            if !springs[i].settled { running = true }
+        }
+        place()
+        if !running {
+            motion?.invalidate()
+            motion = nil
+        }
+    }
+
+    /// Derives every frame from the springs. The panel is sized from the cards
+    /// rather than its own spring, so an overshooting card is never clipped.
+    private func place() {
+        let base = controls + orbSize
+        var top = base
+        for (i, view) in cardsFromOrbUpward.enumerated() {
+            let slot = base + gap + CGFloat(i) * (cardHeight + gap)
+            let progress = springs[i].value
+            view.frame.origin = NSPoint(x: 0, y: base + (slot - base) * progress)
+            view.alphaValue = min(max(progress, 0), 1)
+            view.isHidden = progress <= 0
+            if !view.isHidden { top = max(top, view.frame.maxY + gap) }
+        }
+        badge.alphaValue = 1 - min(max(springs.first?.value ?? 0, 0), 1)
+
+        let origin = panel.frame.origin
+        panel.setFrame(NSRect(x: origin.x, y: origin.y, width: width, height: max(base, top)),
+                       display: true)
     }
 
     private func poll() {
@@ -636,26 +712,19 @@ final class App: NSObject, NSApplicationDelegate {
         // real change — otherwise the highlight would blink every poll.
         let signature = rows.map { "\($0.session.pid)|\($0.session.status)|"
                                  + "\($0.session.waitingFor ?? "")|\($0.message ?? "")|\($0.git?.repo ?? "")/\($0.git?.branch ?? "")" }
-            .joined(separator: ";") + "|\(expanded)"
+            .joined(separator: ";")
         if signature == rendered { return }
         rendered = signature
 
-        root.subviews.filter { $0 is CardView }.forEach { $0.removeFromSuperview() }
+        cardsFromOrbUpward.forEach { $0.removeFromSuperview() }
 
         let sessions = rows.map(\.session)
         orb.setBusy(sessions.filter { $0.orb == .busy }.count)
 
-        let visibleRows = expanded ? rows : []
-        let stackHeight = CGFloat(visibleRows.count) * (cardHeight + gap)
-        let height = controls + orbSize + stackHeight
-
-        let origin = panel.frame.origin
-        let frame = NSRect(x: origin.x, y: origin.y, width: width, height: height)
-
         chevron.frame = NSRect(x: (width - 24) / 2, y: 5, width: 24, height: 24)
         orb.frame = NSRect(x: (width - orbSize) / 2, y: controls, width: orbSize, height: orbSize)
 
-        badge.isHidden = expanded || rows.isEmpty
+        badge.isHidden = rows.isEmpty
         badge.frame = NSRect(x: (width - 24) / 2 + 26, y: 7, width: 20, height: 20)
         badge.layer?.backgroundColor = (present(sessions).first ?? .none).color.cgColor
         // A text field draws from the top of its frame, so centre the fitted
@@ -665,30 +734,12 @@ final class App: NSObject, NSApplicationDelegate {
         badgeLabel.frame.origin = NSPoint(x: (badge.frame.width - badgeLabel.frame.width) / 2,
                                           y: (badge.frame.height - badgeLabel.frame.height) / 2)
 
-        // Topmost card first, stacked upward from the orb.
-        var y = controls + orbSize + gap
-        var cards: [NSView] = []
-        for row in visibleRows.reversed() {
-            let view = card(row, width: width)
-            view.frame.origin = NSPoint(x: 0, y: y)
-            root.addSubview(view)
-            cards.append(view)
-            y += cardHeight + gap
-        }
+        cardsFromOrbUpward = rows.reversed().map { card($0, width: width) }
+        cardsFromOrbUpward.forEach(root.addSubview)
 
-        guard toggling else {
-            panel.setFrame(frame, display: true)
-            return
-        }
-        toggling = false
-
-        cards.forEach { $0.alphaValue = 0 }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.22
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().setFrame(frame, display: true)
-            cards.forEach { $0.animator().alphaValue = 1 }
-        }
+        let settledValue: CGFloat = expanded ? 1 : 0
+        springs = cardsFromOrbUpward.map { _ in Spring(value: settledValue, target: settledValue) }
+        place()
     }
 }
 
