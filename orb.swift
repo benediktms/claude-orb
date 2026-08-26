@@ -149,6 +149,8 @@ struct Row {
 
 // MARK: - Jumping to a session in cmux
 
+let cmuxBundleID = "com.cmuxterm.app"
+
 /// Walks `cmux tree` for the surface whose controlling tty matches, returning
 /// the UUIDs needed to focus it. UUIDs rather than the short refs, because refs
 /// are positional and shift as workspaces are reordered.
@@ -188,7 +190,19 @@ func focusInCmux(pid: Int) {
         _ = shell("cmux focus-window --window \(t.window)"
                   + " && cmux select-workspace --workspace \(t.workspace)"
                   + " && cmux focus-pane --pane \(t.pane)")
+        activateCmux()
     }
+}
+
+/// cmux's own focus commands move focus *within* cmux; they do not make it the
+/// frontmost application. This overlay is a non-activating panel and never
+/// becomes active itself, so nothing raises cmux unless we ask for it.
+func activateCmux() {
+    let workspace = NSWorkspace.shared
+    guard let url = workspace.urlForApplication(withBundleIdentifier: cmuxBundleID) else { return }
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = true
+    workspace.openApplication(at: url, configuration: configuration)
 }
 
 // MARK: - Shader
@@ -466,6 +480,8 @@ if CommandLine.arguments.contains("--selftest") {
     precondition(cmuxTarget(tree: tree, tty: "ttys006")?.workspace == "AF27859D-4B28-461E-9875-4901755558CF")
     precondition(cmuxTarget(tree: tree, tty: "ttys006")?.window == "79415DD5-7BA9-44A7-A626-EC73DC837406")
     precondition(cmuxTarget(tree: tree, tty: "ttys999") == nil)
+    precondition(NSWorkspace.shared.urlForApplication(withBundleIdentifier: cmuxBundleID) != nil,
+                 "cmux not installed under the expected bundle id")
 
     // Compiles the shader without opening a window — catches Metal syntax errors.
     let device = MTLCreateSystemDefaultDevice()!
