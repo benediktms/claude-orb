@@ -315,8 +315,8 @@ static inline int placeLobes(float t, float spread, int count, thread float4 *s)
                 if (j == i) { continue; }
                 float3 d = s[i].xyz - s[j].xyz;
                 float  l = max(length(d), 1e-3);
-                float  gapWanted = (s[i].w + s[j].w) * 0.82;
-                if (l < gapWanted) { push += d / l * (gapWanted - l) * 0.22; }
+                float  gapWanted = (s[i].w + s[j].w) * 0.58;
+                if (l < gapWanted) { push += d / l * (gapWanted - l) * 0.10; }
             }
             s[i].xyz += push;
         }
@@ -409,7 +409,7 @@ fragment float4 fmain(VOut in [[stage_in]],
     // rim carries the tint, which is what keeps it from reading as white.
     float3 glass  = mix(float3(0.90, 0.94, 1.00), sheen, 0.20 + 0.70 * fres)
                   * (0.74 + 0.40 * diff)
-                  + pow(diff, 7.0) * 0.55;
+                  + pow(diff, 7.0) * 0.38;
     float  shellA = clamp(0.24 + 0.76 * pow(fres, 1.1), 0.0, 1.0);
 
     // The balls sit *over* the glass rather than adding to it. Adding washed
@@ -422,7 +422,7 @@ fragment float4 fmain(VOut in [[stage_in]],
     // One continuous alpha across body and halo. Fading the body out *before*
     // the halo begins leaves a transparent annulus, which reads as a black ring.
     float edge = smoothstep(-0.02, 0.02, nearest);
-    float halo = 0.44 * pow(clamp(1.0 + nearest / 0.55, 0.0, 1.0), 2.4);
+    float halo = 0.22 * pow(clamp(1.0 + nearest / 0.55, 0.0, 1.0), 3.0);
     float lit  = edge * bodyA;
     float a    = lit + halo * (1.0 - edge);
     float3 c   = mix(sheen, body, lit / max(a, 1e-4));
