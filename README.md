@@ -1,0 +1,47 @@
+# claude-orb
+
+A floating macOS overlay showing the live status of every Claude Code session
+on the machine, plus a Metal-rendered orb. One Swift file, no dependencies, no
+build system.
+
+```sh
+swift orb.swift            # run
+swift orb.swift --selftest # asserts + shader compile, no window
+```
+
+Drag the orb to move it, the chevron collapses the stack to a count badge,
+right-click quits.
+
+## Where the data comes from
+
+- **Status and roster:** `claude agents --json`, polled every 2s. Covers every
+  live session for the current user with no registration — `status` is
+  `idle` / `busy` / `waiting`, and `waitingFor` names the blocker.
+- **Latest message per session:** the tail of that session's transcript at
+  `~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl`. Text only; the entry
+  format is internal to Claude Code, so every step fails soft.
+- **Click to jump:** matches the session's pid to a cmux surface by controlling
+  tty (`ps -o tty=` against `cmux tree`), then focuses window, workspace, pane.
+  A session outside cmux is a no-op.
+
+## Tuning the orb
+
+The shader is a string in `orb.swift`. The numbers worth turning:
+
+| Value | Effect |
+| --- | --- |
+| `claudeOrange` | The orb's colour. Status is carried by the card icons, not the orb. |
+| `swirlSpeed(busy:)` | Swirl velocity. Idle is slow but never still. |
+| `0.80 * (1.0 - diff)` | How much tint collects on the unlit side. |
+| `0.55 * fres` | How much tint collects at the rim. |
+| `n * 0.30` | Noise strength. |
+| `warp(dom * 0.55, …)` | Noise feature size — lower is larger and softer. |
+
+## Known limits
+
+- Sessions with a cwd over 200 characters show no message: those transcript
+  paths are stored truncated and hashed, which this does not reproduce.
+- Clicking focuses a cmux *pane*, so a session sharing a pane with other tabs
+  lands on whichever tab that pane has selected.
+- Status is only as fresh as the 2s poll. Claude Code's `Notification` hook
+  (`permission_prompt`) would cut that to sub-second if it ever matters.

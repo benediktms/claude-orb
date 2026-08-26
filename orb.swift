@@ -1,0 +1,614 @@
+#!/usr/bin/env swift
+// Floating overlay showing the live status of every Claude Code session on this
+// machine. See README.md for the data sources, the tuning knobs, and the known
+// limits.
+//
+// Run:  swift orb.swift
+// Test: swift orb.swift --selftest
+import AppKit
+import MetalKit
+import simd
+
+// MARK: - Status
+
+enum Orb: CaseIterable {
+    case waiting, busy, idle, none   // declaration order == severity order
+
+    /// Fixed per status. Never averaged into one colour; a mixed roster shows
+    /// each of these as its own region in the orb.
+    var color: NSColor {
+        switch self {
+        case .waiting: return NSColor(srgbRed: 1.00, green: 0.64, blue: 0.16, alpha: 1)
+        case .busy:    return NSColor(srgbRed: 0.42, green: 0.44, blue: 0.95, alpha: 1)
+        case .idle:    return NSColor(srgbRed: 0.20, green: 0.78, blue: 0.45, alpha: 1)
+        case .none:    return NSColor(srgbRed: 0.46, green: 0.47, blue: 0.54, alpha: 1)
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .waiting: return "exclamationmark.circle.fill"
+        case .busy:    return "ellipsis.circle.fill"
+        case .idle:    return "checkmark.circle.fill"
+        case .none:    return "circle"
+        }
+    }
+}
+
+struct Session: Decodable {
+    let pid: Int
+    let cwd: String
+    let sessionId: String
+    let name: String
+    let status: String
+    let waitingFor: String?
+
+    var orb: Orb {
+        switch status {
+        case "waiting": return .waiting
+        case "busy":    return .busy
+        default:        return .idle
+        }
+    }
+
+    var label: String {
+        switch orb {
+        case .waiting: return (waitingFor ?? "waiting").capitalizedFirst
+        case .busy:    return "Working"
+        default:       return "Ready"
+        }
+    }
+}
+
+extension String {
+    var capitalizedFirst: String { isEmpty ? self : prefix(1).uppercased() + dropFirst() }
+
+    /// Single-line and short enough for a card.
+    func truncated(_ limit: Int) -> String {
+        let flat = split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return flat.count <= limit ? flat : flat.prefix(limit).trimmingCharacters(in: .whitespaces) + "…"
+    }
+}
+
+/// The statuses actually present, most severe first.
+func present(_ sessions: [Session]) -> [Orb] {
+    Orb.allCases.filter { orb in sessions.contains { $0.orb == orb } }
+}
+
+/// Swirl velocity: idle is slow but never still, and each busy session adds to
+/// it. Capped so a big roster does not spin into a blur.
+func swirlSpeed(busy: Int) -> Float {
+    0.12 + 0.50 * Float(min(busy, 6))
+}
+
+/// The orb is always Claude's colour — it identifies the app, it does not
+/// report status. Status is carried by the per-session card icons.
+let claudeOrange = NSColor(srgbRed: 0.85, green: 0.46, blue: 0.30, alpha: 1)
+
+// MARK: - Shelling out
+
+/// A login shell so PATH matches the user's terminal, whether the overlay was
+/// launched from a shell or from Finder.
+func shell(_ command: String) -> String? {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+    p.arguments = ["-lc", command]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return nil }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return String(decoding: data, as: UTF8.self)
+}
+
+func liveSessions() -> [Session] {
+    guard let json = shell("claude agents --json") else { return [] }
+    return (try? JSONDecoder().decode([Session].self, from: Data(json.utf8))) ?? []
+}
+
+/// Latest assistant text for a session, read from its transcript.
+///
+/// The transcript is only ever used for message *text* — status comes from
+/// `claude agents --json`. Anthropic documents the entry format as internal
+/// and liable to change, so every step here fails soft to nil.
+/// Known gap: cwd paths over 200 chars are stored truncated + hashed, which
+/// this does not reproduce, so those sessions show no message.
+func latestMessage(_ session: Session) -> String? {
+    let root = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
+        ?? NSHomeDirectory() + "/.claude"
+    let encoded = String(session.cwd.map { ($0.isASCII && ($0.isLetter || $0.isNumber)) ? $0 : "-" })
+    let url = URL(fileURLWithPath: "\(root)/projects/\(encoded)/\(session.sessionId).jsonl")
+
+    guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+    defer { try? fh.close() }
+    let end = (try? fh.seekToEnd()) ?? 0
+    try? fh.seek(toOffset: end > 65_536 ? end - 65_536 : 0)
+    guard let data = try? fh.readToEnd() else { return nil }
+
+    // Reverse order; the first (possibly half-) line fails to parse and is skipped.
+    for line in String(decoding: data, as: UTF8.self).split(separator: "\n").reversed() {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              obj["isSidechain"] as? Bool != true,
+              obj["type"] as? String == "assistant",
+              let message = obj["message"] as? [String: Any],
+              let blocks = message["content"] as? [[String: Any]] else { continue }
+        let text = blocks
+            .filter { $0["type"] as? String == "text" }
+            .compactMap { $0["text"] as? String }
+            .joined(separator: " ")
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+    }
+    return nil
+}
+
+struct Row {
+    let session: Session
+    let message: String?
+}
+
+// MARK: - Jumping to a session in cmux
+
+/// Walks `cmux tree` for the surface whose controlling tty matches, returning
+/// the UUIDs needed to focus it. UUIDs rather than the short refs, because refs
+/// are positional and shift as workspaces are reordered.
+func cmuxTarget(tree: String, tty: String) -> (window: String, workspace: String, pane: String)? {
+    let kinds = ["window", "workspace", "pane", "surface"]
+    var window: String?, workspace: String?, pane: String?
+
+    for line in tree.split(separator: "\n") {
+        let tokens = line.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let kind = tokens.first(where: { kinds.contains($0) }),
+              let i = tokens.firstIndex(of: kind), tokens.count > i + 2 else { continue }
+        let uuid = tokens[i + 2]
+        switch kind {
+        case "window":    window = uuid
+        case "workspace": workspace = uuid
+        case "pane":      pane = uuid
+        default:
+            guard tokens.contains("tty=\(tty)"),
+                  let w = window, let ws = workspace, let p = pane else { continue }
+            return (w, ws, p)
+        }
+    }
+    return nil
+}
+
+/// Focuses the cmux surface running this session, matched by controlling tty.
+/// Resolved on click rather than on every poll — fresher, and free when unused.
+/// Sessions running outside cmux resolve to nothing and the click is a no-op.
+/// Ceiling: focuses the pane, so a target sharing a pane with other tabs lands
+/// on whichever tab that pane has selected.
+func focusInCmux(pid: Int) {
+    DispatchQueue.global(qos: .userInitiated).async {
+        guard let tty = shell("ps -o tty= -p \(pid)")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !tty.isEmpty, tty != "??",
+              let tree = shell("cmux tree --all --id-format both"),
+              let t = cmuxTarget(tree: tree, tty: tty) else { return }
+        _ = shell("cmux focus-window --window \(t.window)"
+                  + " && cmux select-workspace --workspace \(t.workspace)"
+                  + " && cmux focus-pane --pane \(t.pane)")
+    }
+}
+
+// MARK: - Shader
+
+/// uv arrives in [-1,1] across the (square) view. The sphere occupies 0.68 of
+/// that, leaving room for the outer glow.
+let shaderSource = """
+#include <metal_stdlib>
+using namespace metal;
+
+struct Uniforms {
+    float4 tint;
+    float  time;
+};
+
+struct VOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+
+vertex VOut vmain(uint vid [[vertex_id]]) {
+    float2 tri[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };
+    VOut o;
+    o.pos = float4(tri[vid], 0, 1);
+    o.uv  = tri[vid];
+    return o;
+}
+
+static inline float hash(float2 p) {
+    return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123);
+}
+
+static inline float vnoise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i),                  hash(i + float2(1, 0)), u.x),
+               mix(hash(i + float2(0, 1)),   hash(i + float2(1, 1)), u.x), u.y);
+}
+
+// Three octaves only — more just adds grain at this size.
+static inline float fbm(float2 p) {
+    float sum = 0.0, amp = 0.5;
+    for (int i = 0; i < 3; ++i) { sum += amp * vnoise(p); p *= 2.05; amp *= 0.5; }
+    return sum / 0.875;
+}
+
+// Sine displacement of the sample domain — this is what makes it swirl
+// rather than merely drift.
+static inline float2 warp(float2 p, float t) {
+    p += 0.42 * sin(p.yx * 2.3 + t * 0.45);
+    p += 0.18 * sin(p * 3.7 - t * 0.65);
+    return p;
+}
+
+fragment float4 fmain(VOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {
+    float2 sp = in.uv / 0.68;          // sphere space: |sp| == 1 at the limb
+    float  r  = length(sp);
+
+    float3 tint = u.tint.rgb;
+
+    float  z   = sqrt(max(0.0, 1.0 - r * r));              // sphere normal.z
+    float3 nrm = float3(sp, z);
+    float3 L   = normalize(float3(-0.42, 0.70, 0.58));     // lit from the upper left
+
+    // Frosted-glass ball: white where the light hits, the tint concentrated on
+    // the unlit side AND at the limb, which is what gives the rounded look a
+    // linear top-to-bottom ramp cannot.
+    float diff = clamp(dot(nrm, L), 0.0, 1.0);
+    float fres = pow(1.0 - z, 2.2);
+
+    // Large, soft noise features — a perturbation of where the tint sits, not
+    // a texture in its own right. White in the noise = lighter, black = darker.
+    float2 dom = sp * 1.1 / (0.6 + 0.4 * z);               // stretch toward the limb
+    float  n   = fbm(warp(dom * 0.55, u.time)) - 0.5;
+
+    float k = clamp(0.80 * (1.0 - diff) + 0.55 * fres + n * 0.30, 0.0, 1.0);
+    float3 body = mix(float3(1.0), tint, k * 0.96);
+    body += pow(diff, 9.0) * 0.12;                         // broad, soft sheen — not a hard specular
+
+    // One continuous alpha across body and halo. Fading the body out *before*
+    // the halo begins leaves a transparent annulus, which reads as a black ring.
+    float core = smoothstep(1.0, 0.93, r);
+    float halo = 0.26 * pow(clamp(1.0 - (r - 0.93) / 0.52, 0.0, 1.0), 2.6);
+    float a = core + halo * (1.0 - core);
+    float3 c = mix(mix(tint, float3(1.0), 0.55), body, core / max(a, 1e-4));
+    return float4(c * a, a);
+}
+"""
+
+struct Uniforms {
+    var tint = simd_float4()
+    var time: Float = 0
+}
+
+// MARK: - Orb view
+
+final class OrbView: MTKView, MTKViewDelegate {
+    private let queue: MTLCommandQueue
+    private let pipeline: MTLRenderPipelineState
+    private let tint: simd_float4
+    private var lastFrame = CACurrentMediaTime()
+    private var phase: Float = 0            // accumulated, so speed can change without a jump
+    private var speed = swirlSpeed(busy: 0)
+    private var targetSpeed = swirlSpeed(busy: 0)
+
+    init(frame: NSRect) {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue() else {
+            fatalError("no Metal device")
+        }
+        self.queue = queue
+        self.pipeline = OrbView.makePipeline(device)
+        let c = claudeOrange.usingColorSpace(.sRGB) ?? claudeOrange
+        self.tint = simd_float4(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent), 1)
+        super.init(frame: frame, device: device)
+
+        delegate = self
+        colorPixelFormat = .bgra8Unorm
+        clearColor = MTLClearColorMake(0, 0, 0, 0)
+        layer?.isOpaque = false
+        (layer as? CAMetalLayer)?.isOpaque = false
+        enableSetNeedsDisplay = false
+        isPaused = false
+        preferredFramesPerSecond = 30      // a slow swirl; 60 buys nothing but battery drain
+    }
+
+    override var isOpaque: Bool { false }
+
+    func setBusy(_ count: Int) { targetSpeed = swirlSpeed(busy: count) }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    static func makePipeline(_ device: MTLDevice) -> MTLRenderPipelineState {
+        let library = try! device.makeLibrary(source: shaderSource, options: nil)
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = library.makeFunction(name: "vmain")
+        d.fragmentFunction = library.makeFunction(name: "fmain")
+        let attachment = d.colorAttachments[0]!
+        attachment.pixelFormat = .bgra8Unorm
+        attachment.isBlendingEnabled = true          // shader emits premultiplied alpha
+        attachment.sourceRGBBlendFactor = .one
+        attachment.sourceAlphaBlendFactor = .one
+        attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        return try! device.makeRenderPipelineState(descriptor: d)
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    func draw(in view: MTKView) {
+        guard let pass = currentRenderPassDescriptor,
+              let drawable = currentDrawable,
+              let buffer = queue.makeCommandBuffer(),
+              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+
+        let now = CACurrentMediaTime()
+        let dt = Float(min(now - lastFrame, 0.1))   // clamped so a stall cannot jump the phase
+        lastFrame = now
+        speed += (targetSpeed - speed) * 0.04       // ease into the new velocity
+        phase += dt * speed
+
+        var u = Uniforms(tint: tint, time: phase)
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        buffer.present(drawable)
+        buffer.commit()
+    }
+}
+
+// MARK: - Session card
+
+/// Clicking jumps to the session's terminal. This consumes mouseDown, so the
+/// window is dragged by the orb or the gaps, not by a card.
+final class CardView: NSVisualEffectView {
+    var pid = 0
+    private var hovering = false
+
+    /// .activeAlways because the overlay is never the active app, and
+    /// .inVisibleRect so the area follows the frame without rebuilding.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero,
+                                       options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        NSCursor.pointingHand.set()
+        refresh()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        NSCursor.arrow.set()
+        refresh()
+    }
+
+    private func refresh() {
+        material = hovering ? .selection : .hudWindow
+        isEmphasized = hovering
+        layer?.borderWidth = hovering ? 1 : 0
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.30).cgColor
+    }
+
+    override func mouseDown(with event: NSEvent) { focusInCmux(pid: pid) }
+}
+
+func card(_ row: Row, width: CGFloat) -> NSView {
+    let height: CGFloat = 46
+    let view = CardView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+    view.pid = row.session.pid
+    view.material = .hudWindow
+    view.state = .active
+    view.blendingMode = .behindWindow
+    view.wantsLayer = true
+    view.layer?.cornerRadius = 14
+    view.layer?.masksToBounds = true
+
+    let icon = NSImageView(frame: NSRect(x: width - 34, y: (height - 20) / 2, width: 20, height: 20))
+    icon.image = NSImage(systemSymbolName: row.session.orb.symbol, accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 18, weight: .semibold))
+    icon.contentTintColor = row.session.orb.color
+    view.addSubview(icon)
+
+    let textWidth = width - 14 - 44
+    let title = NSTextField(labelWithString: (row.message ?? row.session.name).truncated(34))
+    title.frame = NSRect(x: 14, y: 23, width: textWidth, height: 16)
+    title.font = .systemFont(ofSize: 12, weight: .semibold)
+    title.textColor = .white
+    view.addSubview(title)
+
+    let subtitle = NSTextField(labelWithString: row.session.label)
+    subtitle.frame = NSRect(x: 14, y: 7, width: textWidth, height: 14)
+    subtitle.font = .systemFont(ofSize: 11)
+    subtitle.textColor = .secondaryLabelColor
+    view.addSubview(subtitle)
+
+    view.toolTip = "\(row.session.name) — \(row.session.cwd)\n\n\(row.message ?? "")\n\nClick to jump to this session"
+    return view
+}
+
+// MARK: - Self-test
+
+if CommandLine.arguments.contains("--selftest") {
+    func s(_ status: String) -> Session {
+        Session(pid: 1, cwd: "/tmp", sessionId: "x", name: "n", status: status, waitingFor: nil)
+    }
+    precondition(present([]).isEmpty)
+    precondition(present([s("idle"), s("busy")]) == [.busy, .idle])          // severity order
+    precondition(present([s("busy"), s("busy")]) == [.busy])                 // deduped
+    precondition(present([s("wat")]) == [.idle])                             // unknown -> idle
+    precondition("a  b\nc".truncated(10) == "a b c")
+    precondition("abcdefghij".truncated(5) == "abcde…")
+    precondition(s("waiting").label == "Waiting")
+    precondition(swirlSpeed(busy: 0) > 0)                                    // idle still swirls
+    precondition(swirlSpeed(busy: 3) > swirlSpeed(busy: 1))
+    precondition(swirlSpeed(busy: 99) == swirlSpeed(busy: 6))                // capped
+
+    let tree = """
+    window window:1 79415DD5-7BA9-44A7-A626-EC73DC837406 [current]
+    ├── workspace workspace:1 19CE6FB1-912D-4B25-996C-0F2DCB36ACD3 "packages gifting"
+    │   ├── pane pane:4 43043803-4A47-464C-B979-3446448BE734
+    │   │   └── surface surface:2 A161D7EB-8614-4D44-A7F8-05333D3EAEA1 [terminal] "one" tty=ttys002
+    │   └── pane pane:1 B61B491E-06F7-4433-9201-55FB4C7DF137
+    │       └── surface surface:1 88FAAD9D-E611-4314-932D-DFC1A453312A [terminal] "two" tty=ttys001
+    └── workspace workspace:4 AF27859D-4B28-461E-9875-4901755558CF "orb"
+        └── pane pane:7 0C95979B-0BB8-43F1-A522-4078EEDA7D4C [focused]
+            └── surface surface:7 55C2D997-88C9-4177-8268-6563A6554726 [terminal] "three" tty=ttys006
+    """
+    precondition(cmuxTarget(tree: tree, tty: "ttys001")?.pane == "B61B491E-06F7-4433-9201-55FB4C7DF137")
+    precondition(cmuxTarget(tree: tree, tty: "ttys006")?.workspace == "AF27859D-4B28-461E-9875-4901755558CF")
+    precondition(cmuxTarget(tree: tree, tty: "ttys006")?.window == "79415DD5-7BA9-44A7-A626-EC73DC837406")
+    precondition(cmuxTarget(tree: tree, tty: "ttys999") == nil)
+
+    // Compiles the shader without opening a window — catches Metal syntax errors.
+    let device = MTLCreateSystemDefaultDevice()!
+    _ = OrbView.makePipeline(device)
+
+    let live = liveSessions()
+    precondition(!live.isEmpty, "expected at least this session")
+    precondition(live.contains { latestMessage($0) != nil }, "expected one readable transcript")
+    print("ok")
+    exit(0)
+}
+
+// MARK: - App
+
+final class App: NSObject, NSApplicationDelegate {
+    private let width: CGFloat = 320
+    private let orbSize: CGFloat = 110
+    private let controls: CGFloat = 34
+    private let cardHeight: CGFloat = 46
+    private let gap: CGFloat = 8
+
+    private var rows: [Row] = []
+    private var expanded = true
+    private var rendered = ""   // signature of what the cards currently show
+
+    private lazy var panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: 144),
+                                     styleMask: [.borderless, .nonactivatingPanel],
+                                     backing: .buffered,
+                                     defer: false)
+    private let root = NSView()
+    private lazy var orb = OrbView(frame: NSRect(x: 0, y: 0, width: orbSize, height: orbSize))
+    private let chevron = NSButton()
+    private let badge = NSView()
+    private let badgeLabel = NSTextField(labelWithString: "")
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.isMovableByWindowBackground = true
+        panel.acceptsMouseMovedEvents = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        panel.contentView = root
+
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        root.menu = menu   // right-click anywhere: subviews without a menu walk up to this
+
+        chevron.bezelStyle = .circular
+        chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Collapse")
+        chevron.target = self
+        chevron.action = #selector(toggle)
+        root.addSubview(chevron)
+
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 10
+        badge.isHidden = true
+        badgeLabel.font = .systemFont(ofSize: 11, weight: .bold)
+        badgeLabel.alignment = .center
+        badgeLabel.textColor = .white
+        badge.addSubview(badgeLabel)
+        root.addSubview(badge)
+
+        root.addSubview(orb)
+
+        if let visible = NSScreen.main?.visibleFrame {
+            panel.setFrameOrigin(NSPoint(x: visible.maxX - width - 20, y: visible.minY + 40))
+        }
+        panel.orderFrontRegardless()
+
+        poll()
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in self.poll() }
+    }
+
+    @objc private func toggle() {
+        expanded.toggle()
+        chevron.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.up",
+                                accessibilityDescription: nil)
+        layout()
+    }
+
+    private func poll() {
+        DispatchQueue.global(qos: .utility).async {
+            let rows = liveSessions().map { Row(session: $0, message: latestMessage($0)) }
+            DispatchQueue.main.async {
+                self.rows = rows
+                self.layout()
+            }
+        }
+    }
+
+    /// Rebuilds the cards outright on every poll — cheap at this size, and
+    /// cheaper than diffing. Panel grows upward: the origin is the bottom-left,
+    /// so the orb never moves as cards come and go.
+    private func layout() {
+        // Rebuilding drops the pointer's hover state, so only rebuild on a
+        // real change — otherwise the highlight would blink every poll.
+        let signature = rows.map { "\($0.session.pid)|\($0.session.status)|"
+                                 + "\($0.session.waitingFor ?? "")|\($0.message ?? "")" }
+            .joined(separator: ";") + "|\(expanded)"
+        if signature == rendered { return }
+        rendered = signature
+
+        root.subviews.filter { $0 is CardView }.forEach { $0.removeFromSuperview() }
+
+        let sessions = rows.map(\.session)
+        orb.setBusy(sessions.filter { $0.orb == .busy }.count)
+
+        let visibleRows = expanded ? rows : []
+        let stackHeight = CGFloat(visibleRows.count) * (cardHeight + gap)
+        let height = controls + orbSize + stackHeight
+
+        let origin = panel.frame.origin
+        panel.setFrame(NSRect(x: origin.x, y: origin.y, width: width, height: height), display: true)
+
+        chevron.frame = NSRect(x: (width - 24) / 2, y: 5, width: 24, height: 24)
+        orb.frame = NSRect(x: (width - orbSize) / 2, y: controls, width: orbSize, height: orbSize)
+
+        badge.isHidden = expanded || rows.isEmpty
+        badge.frame = NSRect(x: (width - 24) / 2 + 26, y: 7, width: 20, height: 20)
+        badge.layer?.backgroundColor = (present(sessions).first ?? .none).color.cgColor
+        // A text field draws from the top of its frame, so centre the fitted
+        // text inside the circle rather than filling it.
+        badgeLabel.stringValue = "\(rows.count)"
+        badgeLabel.sizeToFit()
+        badgeLabel.frame.origin = NSPoint(x: (badge.frame.width - badgeLabel.frame.width) / 2,
+                                          y: (badge.frame.height - badgeLabel.frame.height) / 2)
+
+        // Topmost card first, stacked upward from the orb.
+        var y = controls + orbSize + gap
+        for row in visibleRows.reversed() {
+            let view = card(row, width: width)
+            view.frame.origin = NSPoint(x: 0, y: y)
+            root.addSubview(view)
+            y += cardHeight + gap
+        }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = App()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()
