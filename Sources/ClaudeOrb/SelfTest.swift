@@ -128,9 +128,13 @@ func runSelfTest() {
     precondition(MemoryLayout<Uniforms>.stride == 40)
     precondition(MemoryLayout<Uniforms>.offset(of: \.backdropOrigin) == 24)
 
-    // Compiles the shader without opening a window — catches Metal syntax errors.
+    precondition(MemoryLayout<GlassUniforms>.stride == 40)
+    precondition(MemoryLayout<GlassUniforms>.offset(of: \.radius) == 24)
+
+    // Compiles both shaders without opening a window — catches Metal syntax errors.
     let device = MTLCreateSystemDefaultDevice()!
     _ = OrbView.makePipeline(device)
+    _ = GlassPane.makePipeline(device)
 
     let live = liveSessions()
     precondition(!live.isEmpty, "expected at least this session")

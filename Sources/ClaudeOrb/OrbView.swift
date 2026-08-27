@@ -9,13 +9,15 @@ import simd
 ///
 /// uv arrives in [-1,1] across the (square) view. The shell occupies roughly
 /// 0.54 of that, leaving room for the outer glow.
-let shaderSource: String = {
-    guard let url = Bundle.module.url(forResource: "Orb", withExtension: "metal"),
+func metalSource(_ name: String) -> String {
+    guard let url = Bundle.module.url(forResource: name, withExtension: "metal"),
           let source = try? String(contentsOf: url, encoding: .utf8) else {
-        fatalError("Orb.metal is missing from the bundle")
+        fatalError("\(name).metal is missing from the bundle")
     }
     return source
-}()
+}
+
+let shaderSource = metalSource("Orb")
 
 /// Field for field, and in this order, the same as `Uniforms` in `Orb.metal`.
 struct Uniforms {
@@ -52,14 +54,10 @@ final class OrbView: MTKView, MTKViewDelegate {
     private var targetArcs: [Float] = [0]
 
     init(frame: NSRect) {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue() else {
-            fatalError("no Metal device")
-        }
-        self.queue = queue
-        self.pipeline = OrbView.makePipeline(device)
-        self.desktop = Desktop(device: device)
-        super.init(frame: frame, device: device)
+        self.queue = Graphics.queue
+        self.pipeline = OrbView.makePipeline(Graphics.device)
+        self.desktop = Graphics.desktop
+        super.init(frame: frame, device: Graphics.device)
 
         delegate = self
         colorPixelFormat = .bgra8Unorm
@@ -176,8 +174,10 @@ final class OrbView: MTKView, MTKViewDelegate {
         // Our own rect mapped into whatever the capture currently covers, worked
         // out fresh every frame rather than assumed: that is what keeps a frame
         // arriving a moment late registered under the orb instead of sliding.
+        // The capture has to cover every glass surface in the panel, not just the
+        // orb: each card refracts its own slice of it.
+        if let panel = window?.frame { desktop.follow(panel) }
         if let mine = window?.convertToScreen(convert(bounds, to: nil)) {
-            desktop.follow(mine)
             let seen = desktop.captured
             if seen.width > 0, seen.height > 0 {
                 u.backdropOrigin = simd_float2(Float((mine.minX - seen.minX) / seen.width),

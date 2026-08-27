@@ -112,9 +112,11 @@ let branchColor = NSColor(srgbRed: 0.56, green: 0.73, blue: 0.94, alpha: 1)
 /// the effort glyph in.
 let effortColor = NSColor(srgbRed: 177 / 255, green: 185 / 255, blue: 249 / 255, alpha: 1)
 
-/// Claude orange, from the same theme. Not the orange the waiting status uses —
-/// that one is a signal, and neither a model name nor a helper is.
-let claudeOrange = NSColor(srgbRed: 215 / 255, green: 119 / 255, blue: 87 / 255, alpha: 1)
+/// Claude orange, from the same theme, lifted about a fifth. Not the orange the
+/// waiting status uses — that one is a signal, and neither a model name nor a
+/// helper is. The lift is for the card glass: orange sits mid-brightness, so it
+/// is the one accent the pane cannot pull far enough away from on its own.
+let claudeOrange = NSColor(srgbRed: 253 / 255, green: 140 / 255, blue: 103 / 255, alpha: 1)
 
 // MARK: - Model and effort
 

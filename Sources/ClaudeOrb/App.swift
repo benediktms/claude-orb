@@ -33,6 +33,11 @@ final class App: NSObject, NSApplicationDelegate {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
+        // The card glass is always dark, so the chrome AppKit draws for us — the
+        // chevron's bezel — has to be dark too, whatever appearance the rest of
+        // the machine is in. In light mode it is otherwise a pale disc on a pale
+        // desktop, and invisible.
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isMovableByWindowBackground = true
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
