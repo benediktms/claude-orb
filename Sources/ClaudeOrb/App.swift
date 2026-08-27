@@ -68,9 +68,7 @@ final class App: NSObject, NSApplicationDelegate {
         poll()
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in self.poll() }
 
-        // --always-on keeps it visible over cmux, which is the only way to see
-        // the orb while working on the orb.
-        if !CommandLine.arguments.contains("--always-on") {
+        if CommandLine.arguments.contains("--auto-hide") {
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didActivateApplicationNotification,
                 object: nil, queue: .main) { note in

@@ -74,9 +74,9 @@ The numbers worth turning, in `Orb.metal` unless noted:
 
 ## Auto-hide
 
-While cmux is the frontmost application the overlay fades out, and it fades
-back in as soon as focus moves elsewhere. `--always-on` skips this, which is
-the only way to see the orb while working on the orb. `setHidden` in `App` drives it,
+Off by default. With `--auto-hide`, the overlay fades out while cmux is the
+frontmost application and fades back in as soon as focus moves elsewhere —
+useful because cmux already shows those sessions. `setHidden` in `App` drives it,
 off `NSWorkspace.didActivateApplicationNotification`; the Metal view is paused
 once the fade completes.
 
