@@ -151,9 +151,22 @@ private func workflowAgents(_ session: Session) -> [Model] {
         // The workflow's own meta file records no model, so it comes from the
         // agent's transcript like a session's does.
         alive += started.filter { !done.contains($0) }
-            .map { transcriptModel(dir.appendingPathComponent("agent-\($0).jsonl")) }
+            .map { dir.appendingPathComponent("agent-\($0).jsonl") }
+            .filter(isLive)
+            .map(transcriptModel)
     }
     return alive
+}
+
+/// A retried or killed agent keeps its `started` line in the journal and never
+/// gets a `result`, so liveness also needs the transcript to be moving: a
+/// running agent writes an entry per turn. The window covers a slow tool call.
+private let agentStaleAfter: TimeInterval = 120
+
+private func isLive(_ transcript: URL) -> Bool {
+    guard let modified = try? transcript.resourceValues(forKeys: [.contentModificationDateKey])
+        .contentModificationDate else { return false }
+    return Date().timeIntervalSince(modified) < agentStaleAfter
 }
 
 /// The model of the last assistant turn in any transcript. A short tail: this
