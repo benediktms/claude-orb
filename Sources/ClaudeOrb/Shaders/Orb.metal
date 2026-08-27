@@ -4,7 +4,7 @@ using namespace metal;
 constant float tight = 3.0;          // lobe falloff; lower fuses them more
 constant float coreRadius = 0.68;
 constant float bound = 1.70;         // encloses every lobe, so the march can stop
-constant int   steps = 48;
+constant int   steps = 144;
 constant int   maxLobes = 6;
 constant float camera = 2.6;         // eye distance; smaller exaggerates depth
 constant float3 sheen = float3(0.66, 0.76, 0.96);
@@ -201,7 +201,11 @@ fragment float4 fmain(VOut in [[stage_in]],
 
     // One continuous alpha across body and halo. Fading the body out *before*
     // the halo begins leaves a transparent annulus, which reads as a black ring.
-    float edge = smoothstep(-0.02, 0.02, nearest);
+    // Fixed in field units, the fade was a different number of pixels at every
+    // point on the silhouette, which is what makes an edge crawl. Taken from the
+    // screen-space gradient it is about a pixel wide wherever it lands.
+    float grain = max(fwidth(nearest), 1e-5);
+    float edge = smoothstep(-grain, grain, nearest);
     float halo = 0.22 * pow(clamp(1.0 + nearest / 0.34, 0.0, 1.0), 3.0);
     float lit  = edge * bodyA;
     float a    = lit + halo * (1.0 - edge);
