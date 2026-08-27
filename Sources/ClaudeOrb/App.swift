@@ -7,7 +7,7 @@ final class App: NSObject, NSApplicationDelegate {
     private let width: CGFloat = 320
     private let orbSize: CGFloat = 148
     private let controls: CGFloat = 34
-    private let cardHeight: CGFloat = 60
+    private let cardHeight: CGFloat = 74
     private let gap: CGFloat = 8
 
     private var rows: [Row] = []

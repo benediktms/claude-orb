@@ -64,7 +64,7 @@ final class CardView: NSVisualEffectView {
 }
 
 func card(_ row: Row, width: CGFloat) -> CardView {
-    let height: CGFloat = 60
+    let height: CGFloat = 74
     let view = CardView(frame: NSRect(x: 0, y: 0, width: width, height: height))
     view.sessionID = row.session.sessionId
     view.material = .hudWindow
@@ -82,34 +82,43 @@ func card(_ row: Row, width: CGFloat) -> CardView {
 
     let textWidth = width - 14 - 44
 
-    // repo · branch · effort · model, each in its own colour. Effort and model
-    // come from the transcript, so either can be missing; the row is only
-    // dropped when every part is.
+    // Two meta lines, stacked down from the top: where the session is, then what
+    // it is running as. They are separate lines because a long branch name would
+    // otherwise truncate the effort and model away entirely.
     let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
     let clip = NSMutableParagraphStyle()
     clip.lineBreakMode = .byTruncatingTail
-    let context = NSMutableAttributedString()
-    func append(_ text: String, _ colour: NSColor) {
-        context.append(NSAttributedString(string: text, attributes: [
-            .font: font, .paragraphStyle: clip, .foregroundColor: colour]))
-    }
-    if let git = row.git {
-        append(git.repo, .secondaryLabelColor)
-        append("  " + git.branch, branchColor)
-    }
-    if let effort = row.snapshot.effort {
-        append((context.length == 0 ? "" : "  ") + effort.symbol + " " + effort.rawValue, effortColor)
-    }
-    if row.snapshot.model != .unknown {
-        append((context.length == 0 ? "" : "  ") + row.snapshot.model.rawValue, claudeOrange)
+    func meta(_ parts: [(String, NSColor)]) -> NSAttributedString? {
+        let line = NSMutableAttributedString()
+        for (text, colour) in parts {
+            line.append(NSAttributedString(string: (line.length == 0 ? "" : "  ") + text, attributes: [
+                .font: font, .paragraphStyle: clip, .foregroundColor: colour]))
+        }
+        return line.length == 0 ? nil : line
     }
 
-    let centringLift: CGFloat = context.length == 0 ? 9 : 0
-    if context.length > 0 {
-        let line = NSTextField(labelWithAttributedString: context)
-        line.frame = NSRect(x: 14, y: 38, width: textWidth, height: 14)
-        view.addSubview(line)
+    var place: [(String, NSColor)] = []
+    if let git = row.git {
+        place.append((git.repo, .secondaryLabelColor))
+        place.append((git.branch, branchColor))
     }
+    var spec: [(String, NSColor)] = []
+    if let effort = row.snapshot.effort {
+        spec.append((effort.symbol + " " + effort.rawValue, effortColor))
+    }
+    if row.snapshot.model != .unknown {
+        spec.append((row.snapshot.model.rawValue, claudeOrange))
+    }
+
+    let lines = [meta(place), meta(spec)].compactMap { $0 }
+    for (i, line) in lines.enumerated() {
+        let field = NSTextField(labelWithAttributedString: line)
+        field.frame = NSRect(x: 14, y: height - 22 - CGFloat(i) * 14, width: textWidth, height: 14)
+        view.addSubview(field)
+    }
+
+    // Half the height each missing line frees, so the card stays centred.
+    let centringLift = CGFloat(2 - lines.count) * 7
 
     let title = NSTextField(labelWithString: (row.message ?? row.session.name).truncated(34))
     title.frame = NSRect(x: 14, y: 21 + centringLift, width: textWidth, height: 16)
