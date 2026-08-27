@@ -192,6 +192,35 @@ fragment float4 fmain(VOut in [[stage_in]],
     float  diff = clamp(dot(nrm, sun), 0.0, 1.0);
     float  fres = clamp(1.0 - abs(dot(nrm, ray)), 0.0, 1.0);
 
+    // One continuous alpha across body and halo. Fading the body out *before*
+    // the halo begins leaves a transparent annulus, which reads as a black ring.
+    // Fixed in field units, the fade was a different number of pixels at every
+    // point on the silhouette, which is what makes an edge crawl. Taken from the
+    // screen-space gradient it is about a pixel wide wherever it lands.
+    float grain = max(fwidth(nearest), 1e-5);
+    float edge  = smoothstep(-grain, grain, nearest);
+
+    // The shell is a lens over the desktop behind it. Offsetting along the
+    // refracted ray leaves the centre untouched, where the film faces the eye
+    // and bends nothing — so the orb stays as see-through as it was — and
+    // displaces hardest at the limb, which is where glass actually shows.
+    // Outside the shell the bend is zero, so this is the plain backdrop, which
+    // is what the wash below reads.
+    bool   lensed = !is_null_texture(desktop);
+    float3 seen   = float3(0.0);
+    if (lensed) {
+        constexpr sampler bilinear(mag_filter::linear, min_filter::linear,
+                                   address::clamp_to_edge);
+        // The *deviation*, not the refracted ray itself: the ray already fans
+        // out with perspective, and keeping that term slid the whole interior
+        // sideways instead of bending it.
+        float2 bend = (refract(ray, nrm, 1.0 / 1.34) - ray).xy * refraction * edge;
+        // The capture runs top-down, so v is flipped and so is the bend's v.
+        float2 me   = float2(in.uv.x, -in.uv.y) * 0.5 + 0.5;
+        float2 base = u.backdropOrigin + (me + float2(bend.x, -bend.y)) * u.backdropSize;
+        seen = desktop.sample(bilinear, base).rgb;
+    }
+
     // The film and the halo glow in the light leaking out of the balls behind
     // that very pixel, so an orange session haloes orange and a blue one blue,
     // and a mixed orb gradates instead of averaging to grey. No white mixed in:
@@ -199,6 +228,14 @@ fragment float4 fmain(VOut in [[stage_in]],
     // `sheen` is just the fallback for an orb with nothing inside it.
     float  bleed    = max(aura.r, max(aura.g, aura.b));
     float3 glowTint = bleed > 1e-4 ? aura / bleed : sheen;
+
+    // A glow laid over the desktop can only ever take light away from it, so on
+    // a bright backdrop a saturated hue reads as a dark smudge instead of light.
+    // Wash the colour pale and thin the halo as the backdrop brightens: over
+    // white a faint tint still reads as a glow, a deep one reads as dirt.
+    float behind = dot(seen, float3(0.2126, 0.7152, 0.0722));
+    float pale   = smoothstep(0.34, 0.86, behind);
+    glowTint = mix(glowTint, mix(glowTint, float3(1.0), 0.72), pale);
 
     // Soap-bubble glass: all but invisible face-on, a bright thin wall at the
     // limb, plus a tight specular so the shell catches highlights the way a
@@ -216,40 +253,19 @@ fragment float4 fmain(VOut in [[stage_in]],
     float  mist   = clamp(dot(aura, float3(0.33)), 0.0, 0.5);
     float  bodyA  = clamp(shellA + (1.0 - shellA) * (cover + mist), 0.0, 1.0);
 
-    // One continuous alpha across body and halo. Fading the body out *before*
-    // the halo begins leaves a transparent annulus, which reads as a black ring.
-    // Fixed in field units, the fade was a different number of pixels at every
-    // point on the silhouette, which is what makes an edge crawl. Taken from the
-    // screen-space gradient it is about a pixel wide wherever it lands.
-    float grain = max(fwidth(nearest), 1e-5);
-    float edge = smoothstep(-grain, grain, nearest);
     // Brighter *and* wider: a halo that only gains alpha still hugs the
     // silhouette, and hugging reads as a harder edge rather than a glow.
     float halo = (0.22 + 0.50 * u.glow)
-               * pow(clamp(1.0 + nearest / (0.34 + 0.22 * u.glow), 0.0, 1.0), 3.0);
+               * pow(clamp(1.0 + nearest / (0.34 + 0.22 * u.glow), 0.0, 1.0), 3.0)
+               * (1.0 - 0.45 * pale);
     float lit  = edge * bodyA;
     float a    = lit + halo * (1.0 - edge);
     float3 c   = mix(glowTint, body, lit / max(a, 1e-4));
     float3 pre = c * a;                          // the blend expects premultiplied
 
-    // The shell is a lens over the desktop behind it. Offsetting along the
-    // refracted ray leaves the centre untouched, where the film faces the eye
-    // and bends nothing — so the orb stays as see-through as it was — and
-    // displaces hardest at the limb, which is where glass actually shows.
-    //
     // Wherever the lens is painted the pixel must go opaque: the real desktop
     // showing through a displaced copy of itself is a double image.
-    if (!is_null_texture(desktop)) {
-        constexpr sampler bilinear(mag_filter::linear, min_filter::linear,
-                                   address::clamp_to_edge);
-        // The *deviation*, not the refracted ray itself: the ray already fans
-        // out with perspective, and keeping that term slid the whole interior
-        // sideways instead of bending it.
-        float2 bend  = (refract(ray, nrm, 1.0 / 1.34) - ray).xy * refraction * edge;
-        // The capture runs top-down, so v is flipped and so is the bend's v.
-        float2 me    = float2(in.uv.x, -in.uv.y) * 0.5 + 0.5;
-        float2 base  = u.backdropOrigin + (me + float2(bend.x, -bend.y)) * u.backdropSize;
-        float3 seen  = desktop.sample(bilinear, base).rgb;
+    if (lensed) {
         pre += seen * edge * (1.0 - a);
         a   += edge * (1.0 - a);
     }
