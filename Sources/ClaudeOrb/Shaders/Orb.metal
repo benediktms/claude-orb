@@ -10,6 +10,7 @@ constant float camera = 2.6;         // eye distance; smaller exaggerates depth
 constant float3 sheen = float3(0.66, 0.76, 0.96);
 constant float refraction = 0.30;    // how far the shell drags the desktop behind it
 constant float refBall = 0.32;       // a session ball's radius; see `lit()`
+constant float childCut = 0.35;      // below this a ball is a subagent, not a session
 
 // Optical depth accrues per march step, so a ball a fifth the size is crossed
 // by a fifth as many steps and comes out a fifth as solid — a subagent's pebble
@@ -182,18 +183,21 @@ vertex VOut vmain(uint vid [[vertex_id]]) {
 // golden angle spaces the starts); held down, every ball snaps onto one tilted
 // circle, evenly spaced and turning at one rate, so the ring reads as a single
 // rigid body. The tilt is what keeps the ring from reading as a flat dial.
-static inline float4 lobe(int i, int n, float t, float spread, float spin) {
+static inline float4 lobe(int i, int ringIndex, int ringCount,
+                          float t, float spread, float spin) {
     float f = float(i);
     float a = t * (0.34 + 0.09 * f) + 2.39996 * f;
     float b = t * (0.23 + 0.07 * f) + 1.61803 * f;
     float wanderOrbit = spread * (0.72 + 0.28 * fract(f * 0.618));
     float3 wander = wanderOrbit * float3(cos(a) * cos(b), sin(a), cos(a) * sin(b));
 
-    float theta = t + 6.28318531 * f / float(max(n, 1));
+    // The ring is spaced over the sessions alone, so the subagents riding along
+    // with them leave no gap in it.
+    float theta = t + 6.28318531 * float(ringIndex) / float(max(ringCount, 1));
     float tilt  = 0.42;
     // The ring widens with the crowd, or six balls on a one-ball circle fuse
     // into a solid donut. Stays well inside the shell at the widest.
-    float ringOrbit = spread * (0.78 + 0.06 * float(n));
+    float ringOrbit = spread * (0.78 + 0.06 * float(ringCount));
     float3 ring = ringOrbit * float3(cos(theta),
                                      sin(theta) * cos(tilt),
                                      sin(theta) * sin(tilt));
@@ -209,12 +213,21 @@ static inline float4 lobe(int i, int n, float t, float spread, float spin) {
 static inline int placeLobes(float t, float spread, int count, float spin,
                              constant float4 *colour, thread float4 *s) {
     int n = clamp(count, 0, maxLobes);
+    // Only sessions take the ring. A subagent's pebble keeps wandering however
+    // hard the orb is spun, because a pebble swinging out on the same circle
+    // reads as a session rather than as something riding along with one.
+    int sessions = 0;
+    for (int i = 0; i < n; ++i) { if (colour[i].w >= childCut) { ++sessions; } }
+
     // The ball's own radius scales by its model, which rides in the unused
     // alpha of its colour. Applied before the repulsion, so a big ball claims
     // the room it needs and a subagent's pebble is pushed around by it.
+    int placed = 0;
     for (int i = 0; i < n; ++i) {
-        s[i] = lobe(i, n, t, spread, spin);
+        bool child = colour[i].w < childCut;
+        s[i] = lobe(i, child ? i : placed, sessions, t, spread, child ? 0.0 : spin);
         s[i].w *= max(colour[i].w, 0.05);
+        if (!child) { ++placed; }
     }
 
     // Two passes of gentle mutual repulsion: any pair closer than their
@@ -230,7 +243,7 @@ static inline int placeLobes(float t, float spread, int count, float spin,
                 float  gapWanted = (s[i].w + s[j].w) * 0.58;
                 if (l < gapWanted) { push += d / l * (gapWanted - l) * 0.10; }
             }
-            s[i].xyz += push * (1.0 - spin);
+            s[i].xyz += push * (colour[i].w < childCut ? 1.0 : 1.0 - spin);
         }
     }
 
