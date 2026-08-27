@@ -309,6 +309,22 @@ fragment float4 fmain(VOut in [[stage_in]],
     // Front to back, so a nearer ball absorbs the light of the ones behind it
     // without any sorting.
     float  dt      = (mid + gap - near) / float(steps);
+    float3 sun     = normalize(float3(-0.42, 0.70, 0.58));
+
+    // How bright the desktop behind the orb is: 0 over a dark one, 1 over
+    // white. Read straight through rather than through the lens, and read here
+    // rather than after the march, because the balls need it too — the
+    // refraction offset is a small fraction of the band this smoothstep spans,
+    // so taking it from the unbent position costs nothing visible.
+    constexpr sampler bilinear(mag_filter::linear, min_filter::linear,
+                               address::clamp_to_edge);
+    float  pale = 0.0;
+    if (!is_null_texture(desktop)) {
+        float2 straight = float2(in.uv.x, -in.uv.y) * 0.5 + 0.5;
+        float3 behind = desktop.sample(bilinear,
+                                       u.backdropOrigin + straight * u.backdropSize).rgb;
+        pale = smoothstep(0.34, 0.86, dot(behind, float3(0.2126, 0.7152, 0.0722)));
+    }
     float3 emitted = float3(0.0);
     float3 aura    = float3(0.0);
     float  covered = 0.0;
@@ -343,34 +359,77 @@ fragment float4 fmain(VOut in [[stage_in]],
             float  ballRadius = s.w * 0.62;
             float  q  = dot(d, d) / (ballRadius * ballRadius);
             float  r  = sqrt(q);
+            // Where this ray passes the ball's centre, as a fraction of its
+            // radius: 0 through the middle of the visible disc, 1 grazing its
+            // limb. Constant the whole way along the ray, which is what makes it
+            // the marble's *face* coordinate. Everything that has to read as
+            // surface — the hot pip, the shading towards the limb, the skin —
+            // keys off this. Keying off `r` instead shades the volume, and a
+            // solid body then hides its own centre: the march runs front to
+            // back, so it is opaque long before it reaches the middle.
+            float  along = dot(d, ray);
+            float  disc  = sqrt(max(dot(d, d) - along * along, 0.0)) / ballRadius;
 
-            // Three shells to a ball: the body, a white-hot centre, and a thin
-            // bright skin at its own limb, so each one reads as a lit bubble
-            // rather than a flat disc of colour. A subagent's pebble drops the
-            // centre and the skin and keeps only a wide, weak body, so it reads
-            // as a wisp of vapour riding along instead of a hard little bead.
+            // A session's ball is a glass marble: a solid body out to a hard
+            // edge, a white-hot centre, a bright skin at its own limb and a
+            // specular caught off the same light the shell uses. The body was a
+            // gaussian, which fades to vapour well inside the ball's own limb —
+            // that reads as haze on a dark desktop and as nothing at all on a
+            // white one. A subagent's pebble keeps the gaussian and drops the
+            // rest, so it stays a wisp of vapour riding along.
             bool   child = sessionColour[j].w < childCut;
-            float  bulk = exp(-tight * (child ? 0.30 : 1.0) * q);
-            float  core = child ? 0.0 : exp(-tight * 3.0 * q);
-            float  skin = child ? 0.0 : exp(-60.0 * (r - 0.96) * (r - 0.96));
-            float  density = clamp((bulk * (child ? 1.1 : 0.35) + core * 7.0 + skin * 4.0)
+            // The edge is softened by about a pixel, in the ball's own units, so
+            // it is antialiased at every size instead of a fixed fraction that
+            // is hard on a big ball and mush on a small one.
+            float  soft = clamp(pxs * 1.6 / ballRadius, 0.02, 0.30);
+            // Descending, written the long way round: smoothstep is undefined
+            // when its edges are given high to low, and silently comes out as a
+            // faint wash rather than a solid body.
+            float  bulk = child ? exp(-tight * 0.30 * q)
+                                : 1.0 - smoothstep(1.0 - soft, 1.0, r);
+            float  core = child ? 0.0 : exp(-tight * 12.0 * disc * disc);
+            float  skin = child ? 0.0 : exp(-26.0 * (disc - 0.88) * (disc - 0.88));
+            // Only the body makes a marble solid. The pip and the skin shade what
+            // the body already covers and add no density of their own — given
+            // density they punch through whatever is in front, so a marble
+            // behind another one showed as a bright ring around a dark middle.
+            float  density = clamp(bulk * (child ? 1.1 : 1.6)
                                    * dt * lit(ballRadius) * (child ? 0.55 : 1.0),
                                    0.0, 1.0);
-            // The white-hot centre is a fraction of the ball wide, so on a
-            // pebble it covers the whole visible disc and the hue is lost —
-            // it went white the moment it was bright enough to see. Narrowed
-            // by the same factor it was brightened by, so a big ball keeps its
-            // glare and a small one keeps its colour.
-            float3 tint = mix(sessionColour[j].rgb, float3(1.0, 0.98, 0.94),
+            // Across the marble's face: the status hue through the body,
+            // deepening towards the limb the way a glass bead does, and a
+            // white-hot pip at the centre. Without the gradient a solid body is
+            // a flat disc of colour — the density alone cannot shade it, because
+            // the march is front to back and the front face is all that shows.
+            //
+            // The pip is a fraction of the ball wide, so on a pebble it covers
+            // the whole visible disc and the hue is lost — it went white the
+            // moment it was bright enough to see. Narrowed by the same factor it
+            // was brightened by, so a big ball keeps its glare and a small one
+            // keeps its colour.
+            // How far the hue drops towards the limb. Over white that drop is
+            // what gives the bead its glass edge; over a dark desktop the
+            // marble reads only by being brighter than what it sits on, and
+            // halving it there left the bead looking unlit.
+            float  deep = mix(0.74, 0.50, pale);
+            float3 face = mix(sessionColour[j].rgb, sessionColour[j].rgb * deep,
+                              smoothstep(0.1, 1.0, disc));
+            float3 tint = mix(face, float3(1.0, 0.98, 0.94),
                               clamp(core * 1.6 / lit(ballRadius), 0.0, 1.0));
-            emitted += tint * (1.0 + 0.7 * skin) * (1.0 + 0.55 * u.glow) * density * through;
+            // The march runs front to back, so the first samples inside a ball
+            // are its front face and d/radius there is the facing normal.
+            float  gloss = child ? 0.0
+                         : pow(clamp(dot(d / ballRadius, sun), 0.0, 1.0), 26.0);
+            // The pip and the specular are light the marble throws, added rather
+            // than mixed, so the centre blooms instead of merely going pale.
+            emitted += (tint * (1.0 + 0.8 * skin) + core * 2.4 + gloss * 1.4)
+                     * (1.0 + 0.55 * u.glow) * density * through;
             covered += density * through;
             through *= 1.0 - density;
 
         }
     }
 
-    float3 sun  = normalize(float3(-0.42, 0.70, 0.58));
     float  diff = clamp(dot(nrm, sun), 0.0, 1.0);
     float  fres = clamp(1.0 - abs(dot(nrm, ray)), 0.0, 1.0);
 
@@ -391,8 +450,6 @@ fragment float4 fmain(VOut in [[stage_in]],
     bool   lensed = !is_null_texture(desktop);
     float3 seen   = float3(0.0);
     if (lensed) {
-        constexpr sampler bilinear(mag_filter::linear, min_filter::linear,
-                                   address::clamp_to_edge);
         // The *deviation*, not the refracted ray itself: the ray already fans
         // out with perspective, and keeping that term slid the whole interior
         // sideways instead of bending it.
@@ -411,13 +468,12 @@ fragment float4 fmain(VOut in [[stage_in]],
     float  bleed    = max(aura.r, max(aura.g, aura.b));
     float3 glowTint = bleed > 1e-4 ? aura / bleed : sheen;
 
-    // A glow laid over the desktop can only ever take light away from it, so on
-    // a bright backdrop a saturated hue reads as a dark smudge instead of light.
-    // Wash the colour pale and thin the halo as the backdrop brightens: over
-    // white a faint tint still reads as a glow, a deep one reads as dirt.
-    float behind = dot(seen, float3(0.2126, 0.7152, 0.0722));
-    float pale   = smoothstep(0.34, 0.86, behind);
-    glowTint = mix(glowTint, mix(glowTint, float3(1.0), 0.72), pale);
+    // A glow laid over the desktop can only ever take light away from it, so on a
+    // bright backdrop the only cue that survives is hue. Deepening that hue was
+    // the first answer and it was the wrong one: chroma pushed into a ring one
+    // wall thick reads as a rainbow outline drawn around the orb, not as light.
+    // The area the colour covers is what carries it instead — see the halo
+    // below, which widens over a bright backdrop rather than saturating.
 
     // Soap-bubble glass: all but invisible face-on, a bright thin wall at the
     // limb, plus a tight specular so the shell catches highlights the way a
@@ -431,13 +487,25 @@ fragment float4 fmain(VOut in [[stage_in]],
     // to what is behind it instead, so face-on it disappears the way real glass
     // does, while the limb keeps its bright wall. The specular is added after,
     // so the glint survives the match.
-    if (lensed) { glass = mix(glass, mix(seen, max(glass, seen), fres), pale); }
+    // At the limb the wall takes the tint straight, rather than the brighter of
+    // the wall and the backdrop: over white the brighter one *is* white, which
+    // erased the one ring that reads as a glowing shell.
+    if (lensed) { glass = mix(glass, mix(seen, glowTint, fres), pale); }
     glass += pow(diff, 30.0) * 1.7;
-    float  shellA = clamp(0.05 + 0.95 * pow(fres, 2.1), 0.0, 1.0);
+    // The wall's own opacity, and the whole reason the shell printed as a
+    // rainbow outline over a white page: at the limb this reached 1, so the ring
+    // replaced the desktop with undiluted hue. Letting the page through it
+    // instead lightens the ring to a tint of that same hue — less saturated
+    // without being any less coloured, which is what mixing it towards white
+    // could never do (over white that erases it outright).
+    float  shellA = clamp(0.05 + (0.95 - 0.42 * pale) * pow(fres, 2.1), 0.0, 1.0);
 
     // The balls sit *over* the glass rather than adding to it. Adding washed
     // their hue out, because the glass film is nearly white.
-    float  cover  = clamp(covered, 0.0, 1.0);
+    // Over a dark film a marble reads because it is brighter than what it sits
+    // on; over a white one it has to be denser than the film to read at all, or
+    // it comes out a pale ghost of itself.
+    float  cover  = clamp(covered * (1.0 + 0.45 * pale), 0.0, 1.0);
     float3 ball   = emitted / max(covered, 1e-4);
     float3 body   = mix(glass, ball, cover) + aura;
     float  mist   = clamp(dot(aura, float3(0.33)), 0.0, 0.5);
@@ -445,9 +513,17 @@ fragment float4 fmain(VOut in [[stage_in]],
 
     // Brighter *and* wider: a halo that only gains alpha still hugs the
     // silhouette, and hugging reads as a harder edge rather than a glow.
-    float halo = (0.22 + 0.50 * u.glow)
-               * pow(clamp(1.0 + nearest / (0.34 + 0.22 * u.glow), 0.0, 1.0), 3.0)
-               * (1.0 - 0.45 * pale);
+    // The bright-backdrop gain goes on the resting term only. Scaling the whole
+    // sum drove the hover to a fully opaque ring, which reads as an outline
+    // rather than a glow, and it was the resting glow that was faint.
+    // The widening is where a bright backdrop is answered. Alpha here is
+    // subtraction of the desktop, so over white a narrow glow has only a
+    // hard-edged sliver to spend it in; spread over twice the distance the same
+    // light reads as spill off the shell, and the hue carries it without having
+    // to be pushed. Softened as it widens, or the wider band reads as a disc.
+    float reach = (0.34 + 0.22 * u.glow) * (1.0 + 0.60 * pale);
+    float halo = min(1.0, (0.22 * (1.0 + 1.30 * pale) + 0.50 * u.glow)
+               * pow(clamp(1.0 + nearest / reach, 0.0, 1.0), 3.0 + 0.8 * pale));
     float lit  = edge * bodyA;
     float a    = lit + halo * (1.0 - edge);
     float3 c   = mix(glowTint, body, lit / max(a, 1e-4));
