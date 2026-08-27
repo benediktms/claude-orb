@@ -22,39 +22,174 @@ func liveSessions() -> [Session] {
     return (try? JSONDecoder().decode([Session].self, from: Data(json.utf8))) ?? []
 }
 
-/// Latest assistant text for a session, read from its transcript.
+/// What the orb reads out of a session's transcript: the latest assistant
+/// text, the effort and model that turn ran at, and the subagents still in
+/// flight. One reversed pass over the tail covers all four.
 ///
-/// The transcript is only ever used for message *text* — status comes from
-/// `claude agents --json`. Anthropic documents the entry format as internal
-/// and liable to change, so every step here fails soft to nil.
-/// Known gap: cwd paths over 200 chars are stored truncated + hashed, which
-/// this does not reproduce, so those sessions show no message.
-func latestMessage(_ session: Session) -> String? {
-    let root = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
-        ?? NSHomeDirectory() + "/.claude"
-    let encoded = String(session.cwd.map { ($0.isASCII && ($0.isLetter || $0.isNumber)) ? $0 : "-" })
-    let url = URL(fileURLWithPath: "\(root)/projects/\(encoded)/\(session.sessionId).jsonl")
+/// Anthropic documents the entry format as internal and liable to change, so
+/// every step here fails soft. Known gap: cwd paths over 200 chars are stored
+/// truncated + hashed, which this does not reproduce, so those sessions show
+/// nothing.
+struct Snapshot {
+    var message: String?
+    var effort: Effort?
+    var model = Model.unknown
+    var agents: [Model] = []
+}
 
-    guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+/// Entries carry whole tool results, so a transcript runs to megabytes and a
+/// single line to a megabyte on its own — 256K of tail was fifteen lines, and
+/// an agent spawned a minute ago had already scrolled out of it. The text,
+/// effort and model wanted here are all in the last few lines; only the spawn
+/// calls need the reach, and those lines are picked out by substring before
+/// anything is parsed, so the window costs a read rather than a parse.
+private let tailBytes: UInt64 = 8_388_608
+
+/// Tools that put another agent on the machine. `Workflow` is not among them:
+/// it is one call over a whole fleet, and its journal reports that fleet
+/// directly, so it needs nothing from the transcript.
+private let spawningTools: Set<String> = ["Agent", "Task"]
+
+private var claudeRoot: String {
+    ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? NSHomeDirectory() + "/.claude"
+}
+
+/// `~/.claude/projects/<encoded cwd>/<sessionId>.jsonl`, with the session's own
+/// directory of subagent transcripts sitting beside it under the bare id.
+private func projectDirectory(_ session: Session) -> URL {
+    let encoded = String(session.cwd.map { ($0.isASCII && ($0.isLetter || $0.isNumber)) ? $0 : "-" })
+    return URL(fileURLWithPath: "\(claudeRoot)/projects/\(encoded)")
+}
+
+func snapshot(_ session: Session) -> Snapshot {
+    let url = projectDirectory(session).appendingPathComponent("\(session.sessionId).jsonl")
+    guard let fh = try? FileHandle(forReadingFrom: url) else { return Snapshot() }
     defer { try? fh.close() }
     let end = (try? fh.seekToEnd()) ?? 0
-    try? fh.seek(toOffset: end > 65_536 ? end - 65_536 : 0)
-    guard let data = try? fh.readToEnd() else { return nil }
+    try? fh.seek(toOffset: end > tailBytes ? end - tailBytes : 0)
+    guard let data = try? fh.readToEnd() else { return Snapshot() }
 
-    // Reverse order; the first (possibly half-) line fails to parse and is skipped.
+    var snap = Snapshot()
+    var sawAssistant = false
+    var finished = Set<String>()   // tool_use ids that already have a result
+    var running: [String] = []     // descriptions of the calls that do not
+
+    // Reverse order; the first (possibly half-) line fails to parse and is
+    // skipped. Results are seen before their call, which is what lets one pass
+    // decide whether a call is still open.
     for line in String(decoding: data, as: UTF8.self).split(separator: "\n").reversed() {
-        guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+        // Parsing every line of the window would mean parsing megabytes of tool
+        // output for the handful of fields wanted from it.
+        let interesting = snap.message == nil || !sawAssistant
+            || line.contains("\"tool_use\"") || line.contains("\"tool_result\"")
+        guard interesting,
+              let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
               obj["isSidechain"] as? Bool != true,
-              obj["type"] as? String == "assistant",
               let message = obj["message"] as? [String: Any],
               let blocks = message["content"] as? [[String: Any]] else { continue }
-        let text = blocks
-            .filter { $0["type"] as? String == "text" }
-            .compactMap { $0["text"] as? String }
-            .joined(separator: " ")
-        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+
+        let assistant = obj["type"] as? String == "assistant"
+        if assistant, !sawAssistant {
+            sawAssistant = true
+            snap.effort = (obj["effort"] as? String).flatMap(Effort.init(rawValue:))
+            snap.model = Model(id: message["model"] as? String)
+        }
+
+        for block in blocks {
+            switch block["type"] as? String {
+            case "tool_result":
+                if let id = block["tool_use_id"] as? String { finished.insert(id) }
+            case "tool_use":
+                guard spawningTools.contains(block["name"] as? String ?? ""),
+                      let id = block["id"] as? String, !finished.contains(id) else { continue }
+                running.append((block["input"] as? [String: Any])?["description"] as? String ?? "")
+            default:
+                continue
+            }
+        }
+
+        if assistant, snap.message == nil {
+            let text = blocks
+                .filter { $0["type"] as? String == "text" }
+                .compactMap { $0["text"] as? String }
+                .joined(separator: " ")
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { snap.message = text }
+        }
     }
-    return nil
+
+    if !running.isEmpty {
+        let spawned = spawnedAgents(session)
+        snap.agents = running.map { spawned[$0] ?? .unknown }
+    }
+    snap.agents += workflowAgents(session)
+    return snap
+}
+
+/// The agents a running `Workflow` still has in flight. Its journal writes a
+/// `started` line per agent and a `result` line when that agent returns, so the
+/// difference is the fleet alive right now. Every run under the session is
+/// scanned rather than just the open one: a finished run has a result for each
+/// of its agents and so contributes nothing anyway.
+private func workflowAgents(_ session: Session) -> [Model] {
+    let root = projectDirectory(session)
+        .appendingPathComponent(session.sessionId)
+        .appendingPathComponent("subagents/workflows")
+    guard let runs = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return [] }
+
+    var alive: [Model] = []
+    for run in runs {
+        let dir = root.appendingPathComponent(run)
+        guard let journal = try? String(contentsOf: dir.appendingPathComponent("journal.jsonl"),
+                                        encoding: .utf8) else { continue }
+        var started: [String] = []
+        var done = Set<String>()
+        for line in journal.split(separator: "\n") {
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let id = obj["agentId"] as? String else { continue }
+            if obj["type"] as? String == "started" { started.append(id) } else { done.insert(id) }
+        }
+        // The workflow's own meta file records no model, so it comes from the
+        // agent's transcript like a session's does.
+        alive += started.filter { !done.contains($0) }
+            .map { transcriptModel(dir.appendingPathComponent("agent-\($0).jsonl")) }
+    }
+    return alive
+}
+
+/// The model of the last assistant turn in any transcript. A short tail: this
+/// runs once per live agent per poll, and the model is on every entry.
+private func transcriptModel(_ url: URL) -> Model {
+    guard let fh = try? FileHandle(forReadingFrom: url) else { return .unknown }
+    defer { try? fh.close() }
+    let end = (try? fh.seekToEnd()) ?? 0
+    try? fh.seek(toOffset: end > 32_768 ? end - 32_768 : 0)
+    guard let data = try? fh.readToEnd() else { return .unknown }
+    for line in String(decoding: data, as: UTF8.self).split(separator: "\n").reversed() {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              obj["type"] as? String == "assistant",
+              let message = obj["message"] as? [String: Any],
+              let model = message["model"] as? String else { continue }
+        return Model(id: model)
+    }
+    return .unknown
+}
+
+/// The model of every subagent this session has ever spawned, keyed by the
+/// description the call gave it — the one field the meta file and the tool call
+/// have in common. Written at spawn time, so it is there while the agent runs.
+private func spawnedAgents(_ session: Session) -> [String: Model] {
+    let dir = projectDirectory(session)
+        .appendingPathComponent(session.sessionId)
+        .appendingPathComponent("subagents")
+    guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [:] }
+    var models: [String: Model] = [:]
+    for name in names where name.hasSuffix(".meta.json") {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent(name)),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let description = obj["description"] as? String else { continue }
+        models[description] = Model(id: obj["model"] as? String)
+    }
+    return models
 }
 
 struct GitContext {
@@ -74,6 +209,8 @@ func gitContext(_ cwd: String) -> GitContext? {
 
 struct Row {
     let session: Session
-    let message: String?
+    let snapshot: Snapshot
     let git: GitContext?
+
+    var message: String? { snapshot.message }
 }

@@ -22,6 +22,23 @@ a change pays for a compile.
 Drag the orb to move it, the chevron collapses the stack to a count badge,
 right-click quits.
 
+## What a ball means
+
+Each session is one ball inside the shell, and each subagent it currently has in
+flight is a smaller one alongside. Colour is status — waiting, busy, idle — size
+is the model, so an opus session outweighs a haiku one and a helper is a pebble
+next to its parent. A ball that is *working* at `high` effort or above has
+lightning crawling over it, fainter at `high` and full strength at `max`, so one
+ball can be crackling while the next sits calm. A session at the prompt never
+arcs, whatever effort it will use when it resumes.
+
+The card repeats the same two facts in words — `repo  branch  ● high  opus` —
+using Claude Code's own effort glyphs and its `suggestion` blue.
+
+Status comes from `claude agents --json`; model, effort and the live subagents
+are read out of the session transcript, whose format Anthropic documents as
+internal, so all three fail soft to nothing.
+
 ## Layout
 
 | File | What's in it |

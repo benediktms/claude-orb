@@ -81,22 +81,34 @@ func card(_ row: Row, width: CGFloat) -> CardView {
     view.addSubview(icon)
 
     let textWidth = width - 14 - 44
-    let centringLift: CGFloat = row.git == nil ? 9 : 0
-    if let git = row.git {
-        let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
-        let clip = NSMutableParagraphStyle()
-        clip.lineBreakMode = .byTruncatingTail
-        let line = NSMutableAttributedString(
-            string: git.repo,
-            attributes: [.font: font, .paragraphStyle: clip,
-                         .foregroundColor: NSColor.secondaryLabelColor])
-        line.append(NSAttributedString(
-            string: "  " + git.branch,
-            attributes: [.font: font, .paragraphStyle: clip, .foregroundColor: branchColor]))
 
-        let context = NSTextField(labelWithAttributedString: line)
-        context.frame = NSRect(x: 14, y: 38, width: textWidth, height: 14)
-        view.addSubview(context)
+    // repo · branch · effort · model, each in its own colour. Effort and model
+    // come from the transcript, so either can be missing; the row is only
+    // dropped when every part is.
+    let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
+    let clip = NSMutableParagraphStyle()
+    clip.lineBreakMode = .byTruncatingTail
+    let context = NSMutableAttributedString()
+    func append(_ text: String, _ colour: NSColor) {
+        context.append(NSAttributedString(string: text, attributes: [
+            .font: font, .paragraphStyle: clip, .foregroundColor: colour]))
+    }
+    if let git = row.git {
+        append(git.repo, .secondaryLabelColor)
+        append("  " + git.branch, branchColor)
+    }
+    if let effort = row.snapshot.effort {
+        append((context.length == 0 ? "" : "  ") + effort.symbol + " " + effort.rawValue, effortColor)
+    }
+    if row.snapshot.model != .unknown {
+        append((context.length == 0 ? "" : "  ") + row.snapshot.model.rawValue, claudeOrange)
+    }
+
+    let centringLift: CGFloat = context.length == 0 ? 9 : 0
+    if context.length > 0 {
+        let line = NSTextField(labelWithAttributedString: context)
+        line.frame = NSRect(x: 14, y: 38, width: textWidth, height: 14)
+        view.addSubview(line)
     }
 
     let title = NSTextField(labelWithString: (row.message ?? row.session.name).truncated(34))

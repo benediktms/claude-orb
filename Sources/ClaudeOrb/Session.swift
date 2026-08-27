@@ -32,11 +32,14 @@ struct Session: Decodable {
     let cwd: String
     let sessionId: String
     let name: String
-    let status: String
+    /// Absent on a session the roster has not classified yet. Optional because
+    /// one such entry would otherwise fail the decode of the whole array and
+    /// empty the orb.
+    let status: String?
     let waitingFor: String?
 
     var orb: Orb {
-        switch status {
+        switch status ?? "" {
         case "waiting": return .waiting
         case "busy":    return .busy
         default:        return .idle
@@ -62,16 +65,21 @@ extension String {
     }
 }
 
-/// The most sessions the orb draws as balls. Past this the roster is still
-/// counted on the badge, but the shell stops gaining lobes.
-let maxOrbLobes = 6
+/// The most balls the orb draws — sessions first, then their subagents. Past
+/// this the roster is still counted on the badge, but the shell stops gaining
+/// lobes. Must match `maxLobes` in `Orb.metal`.
+let maxOrbLobes = 10
 
-extension Orb {
+extension NSColor {
     var vector: simd_float4 {
-        let c = color.usingColorSpace(.sRGB) ?? color
+        let c = usingColorSpace(.sRGB) ?? self
         return simd_float4(Float(c.redComponent), Float(c.greenComponent),
                            Float(c.blueComponent), 1)
     }
+}
+
+extension Orb {
+    var vector: simd_float4 { color.vector }
 
     /// Declaration order is severity order.
     var severity: Int { Orb.allCases.firstIndex(of: self) ?? Orb.allCases.count }
@@ -99,3 +107,121 @@ func excitement(hover: Bool, dragging: Bool) -> (glow: Float, spin: Float) {
 }
 
 let branchColor = NSColor(srgbRed: 0.56, green: 0.73, blue: 0.94, alpha: 1)
+
+/// `suggestion` from Claude Code's own dark theme, which is the colour it draws
+/// the effort glyph in.
+let effortColor = NSColor(srgbRed: 177 / 255, green: 185 / 255, blue: 249 / 255, alpha: 1)
+
+/// Claude orange, from the same theme. Not the orange the waiting status uses —
+/// that one is a signal, and neither a model name nor a helper is.
+let claudeOrange = NSColor(srgbRed: 215 / 255, green: 119 / 255, blue: 87 / 255, alpha: 1)
+
+// MARK: - Model and effort
+
+/// Which model a session's last assistant turn ran on, read from the
+/// transcript. Sizes the ball: the heavier the model, the bigger it draws.
+enum Model: String, CaseIterable {
+    case haiku, fable, sonnet, opus, unknown
+
+    /// Matches both the alias a subagent's meta file stores ("sonnet") and the
+    /// full id an assistant entry stores ("claude-haiku-4-5-20251001"), so a
+    /// dated id keeps working when the date changes.
+    init(id: String?) {
+        guard let id = id?.lowercased() else { self = .unknown; return }
+        self = Model.allCases.first { $0 != .unknown && id.contains($0.rawValue) } ?? .unknown
+    }
+
+    // ponytail: hand-tuned ladder, not a token count. Fable sits between haiku
+    // and sonnet on a guess — move the number, nothing else depends on it.
+    var scale: Float {
+        switch self {
+        case .opus:    return 1.00
+        case .sonnet:  return 0.84
+        case .fable:   return 0.72
+        case .haiku:   return 0.62
+        case .unknown: return 0.80
+        }
+    }
+}
+
+/// Reasoning effort of the last assistant turn. `high` and up crackle, harder
+/// the higher it goes. `xhigh` is not on Claude Code's own ladder — the API
+/// takes it and a transcript can carry it, so it sits between the two.
+enum Effort: String {
+    case low, medium, high, xhigh, max
+
+    var intensity: Float {
+        switch self {
+        case .low, .medium: return 0
+        case .high:         return 0.28   // barely there
+        case .xhigh:        return 0.62
+        case .max:          return 1.00
+        }
+    }
+
+    /// Claude Code's own ladder, from `constants/figures.ts`.
+    var symbol: String {
+        switch self {
+        case .low:    return "\u{25CB}"   // ○
+        case .medium: return "\u{25D0}"   // ◐
+        case .high:   return "\u{25CF}"   // ●
+        case .xhigh:  return "\u{25CF}"
+        case .max:    return "\u{25C9}"   // ◉
+        }
+    }
+}
+
+// MARK: - Balls
+
+/// One ball inside the shell. Colour is status, radius is model, and a
+/// subagent's ball is a shrunken version of the same thing — so a helper on
+/// opus still reads as bigger than a helper on haiku.
+struct Ball {
+    let orb: Orb
+    let model: Model
+    var effort: Effort?
+    var child = false
+
+    static let childShrink: Float = 0.20
+
+    var radius: Float { model.scale * (child ? Ball.childShrink : 1) }
+
+    /// rgb is the colour, w is the radius — the shader ignored the alpha
+    /// channel, so the radius rides along in the buffer already there.
+    ///
+    /// A helper is Claude orange rather than a status colour: it has no status
+    /// of its own to report, and one hue for "someone else's agent" separates
+    /// the fleet from the roster at a glance.
+    var vector: simd_float4 {
+        var v = child ? claudeOrange.vector : orb.vector
+        v.w = radius
+        return v
+    }
+
+    /// How hard this ball crackles. Its own value, not the orb's: effort is a
+    /// property of the session, so one ball can be arcing while the next is
+    /// calm. Only while it is actually working — a session sitting at the
+    /// prompt is not reasoning, whatever effort it will use when it resumes.
+    /// ponytail: a helper is a few points across, where a filament lands below
+    /// the pixel and only sparkles. Give them arcs back if they ever grow.
+    var arc: Float { (orb == .busy && !child) ? (effort?.intensity ?? 0) : 0 }
+}
+
+/// Every ball the shell should show: sessions most severe first, each followed
+/// by its own running subagents, truncated to what the shader can hold.
+func balls(_ rows: [Row]) -> [Ball] {
+    let ordered = rows.sorted { $0.session.orb.severity < $1.session.orb.severity }
+    let sessions = ordered.map {
+        Ball(orb: $0.session.orb, model: $0.snapshot.model, effort: $0.snapshot.effort)
+    }
+    // Subagents run while their parent is busy, so they all take .busy — the
+    // roster has no per-agent status to read. Effort they inherit: the meta
+    // file records the model they were given but not the effort, so the
+    // parent's is the closest thing to the truth without another file read.
+    let helpers = ordered.flatMap { row in
+        row.snapshot.agents.map {
+            Ball(orb: .busy, model: $0, effort: row.snapshot.effort, child: true)
+        }
+    }
+    return Array((sessions + helpers).prefix(maxOrbLobes))
+}

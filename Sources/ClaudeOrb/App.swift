@@ -147,8 +147,8 @@ final class App: NSObject, NSApplicationDelegate {
 
     private func poll() {
         DispatchQueue.global(qos: .utility).async {
-            let rows = liveSessions().map { Row(session: $0, message: latestMessage($0),
-                                              git: gitContext($0.cwd)) }
+            let rows = liveSessions().map { Row(session: $0, snapshot: snapshot($0),
+                                                git: gitContext($0.cwd)) }
             DispatchQueue.main.async {
                 self.rows = rows
                 self.layout()
@@ -162,8 +162,9 @@ final class App: NSObject, NSApplicationDelegate {
     private func layout() {
         // Rebuilding drops the pointer's hover state, so only rebuild on a
         // real change — otherwise the highlight would blink every poll.
-        let signature = rows.map { "\($0.session.pid)|\($0.session.status)|"
-                                 + "\($0.session.waitingFor ?? "")|\($0.message ?? "")|\($0.git?.repo ?? "")/\($0.git?.branch ?? "")" }
+        let signature = rows.map { "\($0.session.pid)|\($0.session.status ?? "")|"
+                                 + "\($0.session.waitingFor ?? "")|\($0.message ?? "")|\($0.git?.repo ?? "")/\($0.git?.branch ?? "")"
+                                 + "|\($0.snapshot.model)|\($0.snapshot.effort?.rawValue ?? "")|\($0.snapshot.agents)" }
             .joined(separator: ";")
         if signature == rendered { return }
         rendered = signature
@@ -171,7 +172,7 @@ final class App: NSObject, NSApplicationDelegate {
         cardsFromOrbUpward.forEach { $0.removeFromSuperview() }
 
         let sessions = rows.map(\.session)
-        orb.setSessions(sessions.map(\.orb).sorted { $0.severity < $1.severity })
+        orb.setBalls(balls(rows))
 
         chevron.frame = NSRect(x: (width - 24) / 2, y: 5, width: 24, height: 24)
         orb.frame = NSRect(x: (width - orbSize) / 2, y: controls, width: orbSize, height: orbSize)

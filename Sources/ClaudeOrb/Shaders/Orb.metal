@@ -5,10 +5,21 @@ constant float tight = 3.0;          // lobe falloff; lower fuses them more
 constant float coreRadius = 0.68;
 constant float bound = 1.70;         // encloses every lobe, so the march can stop
 constant int   steps = 144;
-constant int   maxLobes = 6;
+constant int   maxLobes = 10;
 constant float camera = 2.6;         // eye distance; smaller exaggerates depth
 constant float3 sheen = float3(0.66, 0.76, 0.96);
 constant float refraction = 0.30;    // how far the shell drags the desktop behind it
+constant float refBall = 0.32;       // a session ball's radius; see `lit()`
+
+// Optical depth accrues per march step, so a ball a fifth the size is crossed
+// by a fifth as many steps and comes out a fifth as solid — a subagent's pebble
+// rendered as a dark speck rather than a lit bead. Scaling by how much smaller
+// than a session ball it is makes density a property of the ball rather than of
+// how many samples happened to land in it. Clamped: full-size balls keep
+// exactly the look they had, and the gain cannot run away on a tiny one.
+static inline float lit(float ballRadius) {
+    return clamp(refBall / max(ballRadius, 1e-4), 1.0, 5.0);
+}
 
 struct Uniforms {
     float  lobeTime;
@@ -19,6 +30,122 @@ struct Uniforms {
     float2 backdropOrigin;   // where the orb's own rect sits inside the capture
     float2 backdropSize;     // and how much of the capture it spans
 };
+
+// Value noise, and the cheapest hash that does not band. Only the lightning
+// uses these, and only for balls that are actually arcing.
+static inline float hash21(float2 p) {
+    p = fract(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+static inline float vnoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21(i),                 hash21(i + float2(1.0, 0.0)), f.x),
+               mix(hash21(i + float2(0.0, 1.0)), hash21(i + float2(1.0, 1.0)), f.x), f.y);
+}
+
+// The same noise with its analytic gradient, out of the same four hashes. The
+// lightning needs the gradient to turn a ridge's *amplitude* into a distance:
+// value noise's slope varies several-fold from cell to cell, so an untouched
+// ridge is a hairline in one cell and a blotch in the next.
+static inline float3 vnoised(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float2 u  = f * f * (3.0 - 2.0 * f);
+    float2 du = 6.0 * f * (1.0 - f);
+    float a = hash21(i);
+    float b = hash21(i + float2(1.0, 0.0));
+    float c = hash21(i + float2(0.0, 1.0));
+    float d = hash21(i + float2(1.0, 1.0));
+    float k1 = b - a, k2 = c - a, k3 = a - b - c + d;
+    return float3(a + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
+                  du.x * (k1 + k3 * u.y),
+                  du.y * (k2 + k3 * u.x));
+}
+
+// Lightning crawling on one ball, in the screen plane around it. `dir` is the
+// outward unit direction from its centre, `rr` the distance in ball radii,
+// `fp` one device pixel measured in those same radii, and `seed` decorrelates
+// one ball from the next.
+//
+// Returns x: the hot core's shape, y: its corona, z: how much skin and strike
+// there is here at all.
+//
+// A bolt is drawn as a *distance* to a crease, not as the crease's amplitude:
+// dividing the ridge by its own gradient makes every filament the same width
+// no matter how steep the noise happens to be under it, and that width is then
+// set in pixels. Two octaves are unioned with min() rather than summed —
+// summing lights only the points where both octaves happen to vanish at once,
+// which is sparkle, where a union of two crease sets is a fork.
+constant float kBase   = 0.90;   // azimuthal offset; its ratio to kRadial is
+constant float kRadial = 2.25;   // what keeps creases off the radius
+constant float kLac    = 2.20;   // octave separation
+constant float kFoot   = 1.35;   // the warp's share of the footprint — tune here
+constant float kCore   = 1.30;   // core width, ~1.75 px
+constant float kSkirt  = 0.055;  // corona width, ~8.5 px
+constant float kRate   = 5.0;    // strike groups per unit of lobeTime
+
+static inline float3 filament(float2 dir, float rr, float t, float fp, float seed) {
+    t -= 1024.0 * floor(t * (1.0 / 1024.0));   // float32 runs out of fraction past ~8e6
+
+    // The skin. A thin glowing sheet on a sphere is brightest at the limb,
+    // because that is where you look along it rather than through it, and the
+    // amount of that is exactly 1-nz. Zero at 1.26, which is where the caller
+    // culls, so the cull cannot show as an arc of a circle.
+    float nz   = sqrt(max(1.0 - rr * rr, 0.0));
+    float c1   = 1.0 - nz;
+    float skin = c1 * c1 * c1 * smoothstep(1.26, 0.96, rr);
+    if (skin < 0.003) { return float3(0.0); }
+
+    // Strike and decay, not a symmetric blink: a discharge is a fast rise, a
+    // fast fall, and a channel still glowing behind it. Phase is offset per
+    // patch of surface and per ball, so nothing strikes in lockstep, and around
+    // half the slots are duds, which is what makes the rhythm read as weather
+    // rather than as a metronome.
+    float seg = vnoise(dir * (0.90 + 0.80 * rr) + seed);
+    float ph  = t * kRate + seed * 3.7 + seg * 1.35;
+    float idx = floor(ph);
+    float fr  = ph - idx;
+    idx -= 512.0 * floor(idx * (1.0 / 512.0));
+    float amp = smoothstep(0.30, 0.74, hash21(float2(idx, seed + 3.1)));
+    float env = amp * smoothstep(0.0, 0.06, fr)
+              * (exp2(-fr * 7.0) + 0.16 * exp2(-fr * 1.7));
+    if (env < 0.004) { return float3(0.0); }
+
+    // A divergence-free warp: the curl of a scalar field shears the sampling
+    // frame *along* its own contours, which drags creases out into long sinuous
+    // bolts. A plain warp squashes them instead, and a squashed crease buckles
+    // back into a spoke. One lookup, because the gradient comes with it.
+    float3 wn   = vnoised(dir * 1.90 + t * 0.21);
+    float2 warp = float2(wn.z, -wn.y);
+
+    float2 q = dir * (kBase + kRadial * rr) + warp * (0.60 + 1.15 * rr);
+    float  z = t * 0.30;
+
+    // How much of q one pixel covers, worked out rather than measured: this
+    // runs behind the caller's `continue`, and a derivative taken in branched
+    // flow reads whatever the lanes that took the other path were holding.
+    float foot = fp * (kRadial + (kBase + kRadial * rr) / max(rr, 0.35)) * kFoot;
+
+    float2 mq = q;
+    float  mz = z;
+    float  D = 1e9, inv = 1.0;
+    for (int o = 0; o < 2; ++o) {
+        float3 nn = vnoised(mq + mz);
+        float  sd = 2.0 * nn.x - 1.0;
+        D   = min(D, inv * abs(sd) / (2.0 * length(nn.yz) + 1e-4));
+        mq  = float2x2(0.80, 0.60, -0.60, 0.80) * mq * kLac;  // the rotation kills
+        mz *= 1.40;                                           // the lattice's grain
+        inv *= 1.0 / kLac;
+    }
+
+    float dpx = D / max(foot, 1e-5);          // distance to the bolt, in pixels
+    return float3(exp2(-kCore  * dpx * dpx),
+                  exp2(-kSkirt * dpx * dpx),
+                  skin * env);
+}
 
 struct VOut {
     float4 pos [[position]];
@@ -64,9 +191,15 @@ static inline float4 lobe(int i, int n, float t, float spread, float spin) {
 // over: even spacing already keeps them apart, and repulsion would only pull
 // the ring out of true. Returns the clamped session count.
 static inline int placeLobes(float t, float spread, int count, float spin,
-                             thread float4 *s) {
+                             constant float4 *colour, thread float4 *s) {
     int n = clamp(count, 0, maxLobes);
-    for (int i = 0; i < n; ++i) { s[i] = lobe(i, n, t, spread, spin); }
+    // The ball's own radius scales by its model, which rides in the unused
+    // alpha of its colour. Applied before the repulsion, so a big ball claims
+    // the room it needs and a subagent's pebble is pushed around by it.
+    for (int i = 0; i < n; ++i) {
+        s[i] = lobe(i, n, t, spread, spin);
+        s[i].w *= max(colour[i].w, 0.05);
+    }
 
     // Two passes of gentle mutual repulsion: any pair closer than their
     // combined ball radii drifts apart along the line joining them. The gain
@@ -120,10 +253,14 @@ static inline float shellField(float3 p, int count, thread const float4 *lobes,
 fragment float4 fmain(VOut in [[stage_in]],
                       constant Uniforms &u [[buffer(0)]],
                       constant float4 *sessionColour [[buffer(1)]],
+                      constant float  *sessionArc [[buffer(2)]],
                       texture2d<float> desktop [[texture(0)]]) {
     float2 sp = in.uv / 0.66;
+    // One device pixel in `sp` units. Taken here, in unbranched flow, because
+    // the lightning loop below needs it from inside a `continue`.
+    float  pxs = fwidth(sp.x);
     float4 lobes[maxLobes];
-    int    n = placeLobes(u.lobeTime, u.spread, u.count, u.spin, lobes);
+    int    n = placeLobes(u.lobeTime, u.spread, u.count, u.spin, sessionColour, lobes);
 
     // Perspective, not orthographic: the ray fans out from the eye, so a lobe
     // nearer the viewer covers more pixels than the same lobe further back.
@@ -160,7 +297,7 @@ fragment float4 fmain(VOut in [[stage_in]],
             float  ballRadius = lobes[j].w * 0.62;
             aura += sessionColour[j].rgb
                   * exp(-tight * 0.16 * dot(d, d) / (ballRadius * ballRadius))
-                  * dt * (0.14 + 0.30 * u.glow);
+                  * dt * lit(ballRadius) * (0.14 + 0.30 * u.glow);
         }
 
         if (h <= 0.0) { continue; }
@@ -179,12 +316,19 @@ fragment float4 fmain(VOut in [[stage_in]],
             float  bulk = exp(-tight * q);
             float  core = exp(-tight * 3.0 * q);
             float  skin = exp(-60.0 * (r - 0.96) * (r - 0.96));
-            float  density = clamp((bulk * 0.35 + core * 7.0 + skin * 4.0) * dt, 0.0, 1.0);
+            float  density = clamp((bulk * 0.35 + core * 7.0 + skin * 4.0)
+                                   * dt * lit(ballRadius), 0.0, 1.0);
+            // The white-hot centre is a fraction of the ball wide, so on a
+            // pebble it covers the whole visible disc and the hue is lost —
+            // it went white the moment it was bright enough to see. Narrowed
+            // by the same factor it was brightened by, so a big ball keeps its
+            // glare and a small one keeps its colour.
             float3 tint = mix(sessionColour[j].rgb, float3(1.0, 0.98, 0.94),
-                              clamp(core * 1.6, 0.0, 1.0));
+                              clamp(core * 1.6 / lit(ballRadius), 0.0, 1.0));
             emitted += tint * (1.0 + 0.7 * skin) * (1.0 + 0.55 * u.glow) * density * through;
             covered += density * through;
             through *= 1.0 - density;
+
         }
     }
 
@@ -268,6 +412,49 @@ fragment float4 fmain(VOut in [[stage_in]],
     if (lensed) {
         pre += seen * edge * (1.0 - a);
         a   += edge * (1.0 - a);
+    }
+
+    // Lightning last, and additive: a bolt is light thrown into the bubble, so
+    // it lies over the glass and the balls alike rather than being occluded by
+    // them. Screen space, not the march — filaments are thinner than a march
+    // step, so tracing them costs a hundred noise lookups to render a gap.
+    for (int j = 0; j < n; ++j) {
+        if (sessionArc[j] <= 0.001) { continue; }
+        // Project the ball onto the same plane the ray fan starts from, so its
+        // bolts sit where it is drawn: nearer balls throw wider arcs.
+        float4 s     = lobes[j];
+        float  scale = camera / max(camera - s.z, 1e-3);
+        float2 at    = s.xy * scale;
+        float2 v     = sp - at;
+        float  len   = length(v);
+        float  R     = max(s.w * 0.62 * scale, 1e-4);
+        float  rr    = len / R;
+        if (rr > 1.26) { continue; }
+
+        float3 fl = filament(v / max(len, 1e-4), rr, u.lobeTime,
+                             pxs / R, float(j) * 4.719);
+
+        // Brightness comes from the arc, never from the palette, or a navy
+        // session would throw a dimmer bolt than a pale one.
+        float3 hue = sessionColour[j].rgb;
+        hue *= 1.0 / max(max(hue.r, max(hue.g, hue.b)), 1e-3);
+        float  g = 3.5 * sessionArc[j] * (1.0 + 0.6 * u.glow) * fl.z;
+
+        // White core, coloured corona, split by width rather than by
+        // brightness, so a faint strike is still a white line with a hue around
+        // it instead of a coloured smudge.
+        float3 light = (mix(hue, float3(1.0), clamp(0.25 + 0.85 * fl.x, 0.0, 1.0)) * fl.x
+                     +  hue * fl.y * 0.55) * g;
+        // Rolled off on the brightest channel, together: clipping each channel
+        // on its own whitens red first and shifts the hue as a bolt brightens.
+        light *= 1.0 / (1.0 + 0.40 * max(light.r, max(light.g, light.b)));
+
+        // Additive, and at almost no alpha. Alpha here is *subtraction of the
+        // desktop*, so spending it across the whole corona was darkening the
+        // wallpaper by more than the bolt gave back — a brown veil on anything
+        // pale. Only the opaque core occludes.
+        pre += light;
+        a    = min(a + clamp(fl.x * g * 0.30, 0.0, 1.0), 1.0);
     }
     return float4(pre, a);
 }

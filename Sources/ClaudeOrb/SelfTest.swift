@@ -10,6 +10,15 @@ func runSelfTest() {
     precondition(present([s("idle"), s("busy")]) == [.busy, .idle])          // severity order
     precondition(present([s("busy"), s("busy")]) == [.busy])                 // deduped
     precondition(present([s("wat")]) == [.idle])                             // unknown -> idle
+
+    // A roster entry with no status at all must not fail the whole decode.
+    let roster = Data("""
+    [{"pid":1,"cwd":"/tmp","sessionId":"a","name":"n","status":"busy"},
+     {"pid":2,"cwd":"/tmp","sessionId":"b","name":"m"}]
+    """.utf8)
+    let decoded = try! JSONDecoder().decode([Session].self, from: roster)
+    precondition(decoded.count == 2)
+    precondition(decoded[1].orb == .idle)
     precondition("a  b\nc".truncated(10) == "a b c")
     precondition("abcdefghij".truncated(5) == "abcde…")
     precondition(s("waiting").label == "Waiting")
@@ -27,6 +36,43 @@ func runSelfTest() {
     precondition(Orb.waiting.severity < Orb.busy.severity)
     precondition(Orb.busy.severity < Orb.idle.severity)
     precondition(Orb.busy.vector.z > Orb.busy.vector.y)
+
+    precondition(Model(id: "claude-opus-5") == .opus)
+    precondition(Model(id: "claude-haiku-4-5-20251001") == .haiku)   // dated id still matches
+    precondition(Model(id: "sonnet") == .sonnet)                     // subagent meta alias
+    precondition(Model(id: nil) == .unknown)
+    precondition(Model(id: "gpt-9") == .unknown)
+    precondition(Model.opus.scale > Model.sonnet.scale)
+    precondition(Model.sonnet.scale > Model.haiku.scale)
+    precondition(Effort.medium.intensity == 0)
+    precondition(Effort.max.intensity > Effort.xhigh.intensity)
+    precondition(Effort.xhigh.intensity > Effort.high.intensity)
+    precondition(Effort.high.intensity > 0)
+    precondition(Effort(rawValue: "xhigh") == .xhigh)
+    precondition(Effort.max.symbol != Effort.high.symbol)
+
+    precondition(Ball(orb: .busy, model: .opus).radius > Ball(orb: .busy, model: .haiku).radius)
+    precondition(Ball(orb: .busy, model: .opus, child: true).radius
+                 < Ball(orb: .busy, model: .haiku).radius)          // a helper never outgrows a session
+    precondition(Ball(orb: .waiting, model: .opus).vector.w == Model.opus.scale)
+    precondition(Ball(orb: .busy, model: .opus, effort: .max).arc == 1)
+    precondition(Ball(orb: .idle, model: .opus, effort: .max).arc == 0)   // idle never arcs
+    precondition(Ball(orb: .waiting, model: .opus, effort: .max).arc == 0)
+
+    func row(_ status: String, _ snap: Snapshot) -> Row {
+        Row(session: s(status), snapshot: snap, git: nil)
+    }
+    let heavy = row("busy", Snapshot(effort: .high, model: .opus, agents: [.haiku, .sonnet]))
+    let calm  = row("idle", Snapshot(effort: .low, model: .sonnet))
+    let shown = balls([calm, heavy])
+    precondition(shown.count == 4)                                   // 2 sessions + 2 helpers
+    precondition(shown[0].orb == .busy && shown[0].model == .opus)   // severity first
+    precondition(shown.suffix(2).allSatisfy(\.child))                 // helpers trail the roster
+    precondition(shown[0].arc > 0 && shown[1].arc == 0)              // per ball, not per orb
+    precondition(shown.suffix(2).allSatisfy { $0.arc == 0 })         // too small to carry a bolt
+    precondition(shown.suffix(2).allSatisfy { $0.vector.x > $0.vector.z })  // helpers are orange
+    precondition(matched([1, 2] as [Float], to: [9, 9, 9]) == [1, 2, 9])
+    precondition(balls(Array(repeating: heavy, count: 9)).count == maxOrbLobes)
 
     let showing = [Orb.busy.vector, Orb.idle.vector]
     precondition(matched(showing, to: [Orb.waiting.vector]) == [Orb.busy.vector])   // eases
@@ -74,7 +120,9 @@ func runSelfTest() {
 
     let live = liveSessions()
     precondition(!live.isEmpty, "expected at least this session")
-    precondition(live.contains { latestMessage($0) != nil }, "expected one readable transcript")
+    let read = live.map(snapshot)
+    precondition(read.contains { $0.message != nil }, "expected one readable transcript")
+    precondition(read.contains { $0.model != .unknown }, "expected one readable model")
     print("ok")
     exit(0)
 }

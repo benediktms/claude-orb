@@ -48,6 +48,8 @@ final class OrbView: MTKView, MTKViewDelegate {
     private var grabOffsetOnScreen = NSPoint.zero
     private var glow: Float = 0
     private var spin: Float = 0
+    private var arcs: [Float] = [0]
+    private var targetArcs: [Float] = [0]
 
     init(frame: NSRect) {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -105,9 +107,10 @@ final class OrbView: MTKView, MTKViewDelegate {
 
     override func mouseUp(with event: NSEvent) { dragging = false }
 
-    /// One ball per session, most severe first, capped at `maxOrbLobes`.
-    func setSessions(_ orbs: [Orb]) {
-        let shown = Array(orbs.prefix(maxOrbLobes))
+    /// One ball per session and per running subagent, already ordered and
+    /// capped by `balls(_:)`. Colour is status, w is the model's radius, and
+    /// both ease, so a session changing model swells rather than pops.
+    func setBalls(_ shown: [Ball]) {
         let wanted = shown.isEmpty ? [simd_float4()] : shown.map(\.vector)
         // Only the slots already on screen ease; one that has just appeared, or
         // the whole set after an empty orb, starts at its own colour, because
@@ -115,8 +118,11 @@ final class OrbView: MTKView, MTKViewDelegate {
         colours = count == 0 ? wanted : matched(colours, to: wanted)
         targetColours = wanted
         count = Int32(shown.count)
+        let sparks = shown.isEmpty ? [0] : shown.map(\.arc)
+        arcs = count == 0 ? sparks : matched(arcs, to: sparks)
+        targetArcs = sparks
 
-        let busy = orbs.filter { $0 == .busy }.count
+        let busy = shown.filter { $0.orb == .busy }.count
         targetSpread = lobeSpread(busy: busy)
         targetLobeSpeed = lobeRate(busy: busy)
     }
@@ -157,9 +163,15 @@ final class OrbView: MTKView, MTKViewDelegate {
         let want = excitement(hover: hover, dragging: dragging)
         glow += (want.glow - glow) * 0.10
         spin += (want.spin - spin) * 0.06
+        // Lightning strikes in and fades out, so it comes up four times faster
+        // than it goes down; matched rates read as a crossfade.
+        for i in arcs.indices {
+            arcs[i] += (targetArcs[i] - arcs[i]) * (targetArcs[i] > arcs[i] ? 0.20 : 0.055)
+        }
         lobePhase += dt * lobeSpeed * (1 + 1.8 * spin)
 
-        var u = Uniforms(lobeTime: lobePhase, spread: spread, count: count, glow: glow, spin: spin)
+        var u = Uniforms(lobeTime: lobePhase, spread: spread, count: count,
+                         glow: glow, spin: spin)
 
         // Our own rect mapped into whatever the capture currently covers, worked
         // out fresh every frame rather than assumed: that is what keeps a frame
@@ -179,6 +191,7 @@ final class OrbView: MTKView, MTKViewDelegate {
         encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
         encoder.setFragmentTexture(desktop.texture, index: 0)   // nil until granted
         colours.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
+        arcs.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 2) }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         buffer.present(drawable)
@@ -189,6 +202,6 @@ final class OrbView: MTKView, MTKViewDelegate {
 /// `current` resized to `wanted`'s length: slots that survive keep the colour
 /// they are showing, so they can ease, and a slot that has just appeared takes
 /// its target straight away.
-func matched(_ current: [simd_float4], to wanted: [simd_float4]) -> [simd_float4] {
+func matched<T>(_ current: [T], to wanted: [T]) -> [T] {
     wanted.indices.map { $0 < current.count ? current[$0] : wanted[$0] }
 }
