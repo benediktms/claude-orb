@@ -45,7 +45,7 @@ final class OrbView: MTKView, MTKViewDelegate {
     private let desktop: Desktop
     private var hover = false
     private var dragging = false
-    private var dragAnchor = NSPoint.zero
+    private var grabOffsetOnScreen = NSPoint.zero
     private var glow: Float = 0
     private var spin: Float = 0
 
@@ -89,16 +89,18 @@ final class OrbView: MTKView, MTKViewDelegate {
     // We move the panel ourselves rather than leaning on
     // `isMovableByWindowBackground`, because that drag runs its own event loop
     // and we would never see the mouse go back up.
+    // Screen coordinates, not a delta against the moving window: that is a
+    // feedback loop, and the panel jitters.
     override func mouseDown(with event: NSEvent) {
         dragging = true
-        dragAnchor = event.locationInWindow
+        let mouse = NSEvent.mouseLocation
+        let origin = window?.frame.origin ?? .zero
+        grabOffsetOnScreen = NSPoint(x: mouse.x - origin.x, y: mouse.y - origin.y)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let window else { return }
-        let origin = window.frame.origin
-        window.setFrameOrigin(NSPoint(x: origin.x + event.locationInWindow.x - dragAnchor.x,
-                                      y: origin.y + event.locationInWindow.y - dragAnchor.y))
+        let mouse = NSEvent.mouseLocation
+        window?.setFrameOrigin(NSPoint(x: mouse.x - grabOffsetOnScreen.x, y: mouse.y - grabOffsetOnScreen.y))
     }
 
     override func mouseUp(with event: NSEvent) { dragging = false }
