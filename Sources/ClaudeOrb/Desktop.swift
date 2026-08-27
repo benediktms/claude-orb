@@ -31,6 +31,7 @@ final class Desktop: NSObject, SCStreamOutput {
     private var latest: MTLTexture?
     private var source = CGRect.zero    // in points, from the display's top-left
     private var display: CGDirectDisplayID = 0
+    private var scale = 2.0             // of the screen the orb is on
     private var previous = CGRect.zero  // where the orb was on the last frame
     private var aiming = false
     private var lag = 0.0               // seconds of delivery delay, summed
@@ -99,6 +100,7 @@ final class Desktop: NSObject, SCStreamOutput {
         if id.uint32Value != display { drop() }
 
         display = id.uint32Value
+        scale = screen.backingScaleFactor
         let want = orb.insetBy(dx: -orb.width * margin, dy: -orb.height * margin)
                       .intersection(screen.frame)
         // Screen coordinates count up from the bottom; SCStream's source rect
@@ -126,8 +128,8 @@ final class Desktop: NSObject, SCStreamOutput {
     private var configuration: SCStreamConfiguration {
         let c = SCStreamConfiguration()
         c.sourceRect = source
-        c.width = Int(source.width * 2)        // Retina; a backdrop needs no more
-        c.height = Int(source.height * 2)
+        c.width = Int(source.width * scale)    // the screen's own pixels; a backdrop needs no more
+        c.height = Int(source.height * scale)
         c.minimumFrameInterval = CMTime(value: 1, timescale: 60)   // matched to the view
         c.pixelFormat = kCVPixelFormatType_32BGRA
         c.showsCursor = false
