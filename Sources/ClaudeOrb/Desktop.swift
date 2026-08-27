@@ -57,9 +57,12 @@ final class Desktop: NSObject, SCStreamOutput {
     /// A stream that was running when the screen locked keeps running through
     /// the unlock, and keeps re-aiming, but what it delivers is the lock screen
     /// rather than the desktop behind it — the session never finds its way back
-    /// on its own. Only a fresh stream does, so drop this one and let `follow`
-    /// build another; until it does, the shell falls back to plain glass.
-    @objc private func unlocked() {
+    /// on its own. Only a fresh stream does.
+    @objc private func unlocked() { drop() }
+
+    /// Throw the stream away and fall back to plain glass, leaving `follow` to
+    /// build another from scratch on the next frame.
+    private func drop() {
         let dying = stream
         stream = nil
         starting = false
@@ -90,6 +93,10 @@ final class Desktop: NSObject, SCStreamOutput {
         else { return }
         guard id.uint32Value != display || !captured.contains(orb) else { return }
         guard !moving, !aiming else { return }
+
+        // A filter is bound to the display it was built against, so a new source
+        // rect cannot walk an existing stream onto another monitor.
+        if id.uint32Value != display { drop() }
 
         display = id.uint32Value
         let want = orb.insetBy(dx: -orb.width * margin, dy: -orb.height * margin)
