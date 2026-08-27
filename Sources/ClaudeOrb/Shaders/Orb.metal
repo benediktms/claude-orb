@@ -161,7 +161,7 @@ fragment float4 fmain(VOut in [[stage_in]],
             // rather than a flat disc of colour.
             float  bulk = exp(-tight * q);
             float  core = exp(-tight * 3.0 * q);
-            float  skin = exp(-26.0 * (r - 0.96) * (r - 0.96));
+            float  skin = exp(-60.0 * (r - 0.96) * (r - 0.96));
             float  density = clamp((bulk * 0.35 + core * 7.0 + skin * 4.0) * dt, 0.0, 1.0);
             float3 tint = mix(sessionColour[j].rgb, float3(1.0, 0.98, 0.94),
                               clamp(core * 1.6, 0.0, 1.0));
@@ -202,7 +202,7 @@ fragment float4 fmain(VOut in [[stage_in]],
     // One continuous alpha across body and halo. Fading the body out *before*
     // the halo begins leaves a transparent annulus, which reads as a black ring.
     float edge = smoothstep(-0.02, 0.02, nearest);
-    float halo = 0.22 * pow(clamp(1.0 + nearest / 0.55, 0.0, 1.0), 3.0);
+    float halo = 0.22 * pow(clamp(1.0 + nearest / 0.34, 0.0, 1.0), 3.0);
     float lit  = edge * bodyA;
     float a    = lit + halo * (1.0 - edge);
     float3 c   = mix(glowTint, body, lit / max(a, 1e-4));
