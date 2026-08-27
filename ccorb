@@ -2,6 +2,11 @@
 set -e
 DIR=$(dirname "$(readlink -f "$0")")
 BIN="$DIR/.build/release/orb"
+case " $* " in
+    *" --help "*|*" -h "*)
+        swift build --package-path "$DIR" -c release >/dev/null
+        exec "$BIN" --help ;;
+esac
 if pgrep -f "$BIN" >/dev/null 2>&1; then
     echo "ccorb: already running"
     exit 0
