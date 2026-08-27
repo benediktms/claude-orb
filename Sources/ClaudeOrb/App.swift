@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import MetalKit
 
 // MARK: - App
@@ -59,6 +60,25 @@ final class App: NSObject, NSApplicationDelegate {
         root.addSubview(badge)
 
         root.addSubview(orb)
+
+        // --probe-backdrop: does the compositor still run CoreImage filters over
+        // behind-window content? If the desktop bulges under the orb then an
+        // arbitrary distortion can be done inside the compositing pass, with no
+        // capture and no latency at all, and this whole round trip can go.
+        if CommandLine.arguments.contains("--probe-backdrop") {
+            let side = orbSize
+            let probe = NSView(frame: NSRect(x: (width - side) / 2, y: controls,
+                                            width: side, height: side))
+            probe.wantsLayer = true
+            probe.layerUsesCoreImageFilters = true   // AppKit refuses CI filters without this
+            probe.layer?.backgroundFilters = [CIFilter(name: "CIBumpDistortion", parameters: [
+                "inputCenter": CIVector(x: side / 2, y: side / 2),
+                "inputRadius": side / 2,
+                "inputScale": 0.8,
+            ])].compactMap { $0 }
+            root.addSubview(probe, positioned: .below, relativeTo: orb)
+            NSLog("orb: backdrop probe on")
+        }
 
         if let visible = NSScreen.main?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: visible.maxX - width - 20, y: visible.minY + 40))
