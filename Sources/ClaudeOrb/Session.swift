@@ -94,4 +94,8 @@ func lobeRate(busy: Int) -> Float {
     1.6 + 0.35 * Float(min(busy, 5))
 }
 
+func excitement(hover: Bool, dragging: Bool) -> (glow: Float, spin: Float) {
+    dragging ? (1.0, 1.0) : (hover ? 0.6 : 0.0, 0.0)
+}
+
 let branchColor = NSColor(srgbRed: 0.56, green: 0.73, blue: 0.94, alpha: 1)

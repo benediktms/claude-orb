@@ -14,6 +14,8 @@ struct Uniforms {
     float  lobeTime;
     float  spread;
     int    count;
+    float  glow;             // 0 resting, up on hover, highest while dragged
+    float  spin;             // 0 wandering, 1 locked into the ring (dragging)
     float2 backdropOrigin;   // where the orb's own rect sits inside the capture
     float2 backdropSize;     // and how much of the capture it spans
 };
@@ -31,26 +33,40 @@ vertex VOut vmain(uint vid [[vertex_id]]) {
     return o;
 }
 
-// Session i's 3D centre in xyz and its radius in w. Two angles advance at
-// different rates, so a session wanders over its orbit sphere and passes both
-// in front of and behind the others. The golden angle spaces the starts.
-static inline float4 lobe(int i, float t, float spread) {
+// Session i's 3D centre in xyz and its radius in w. Two motions, crossfaded by
+// `spin`: at rest two angles advance at different rates, so a session wanders
+// over its orbit sphere and passes both in front of and behind the others (the
+// golden angle spaces the starts); held down, every ball snaps onto one tilted
+// circle, evenly spaced and turning at one rate, so the ring reads as a single
+// rigid body. The tilt is what keeps the ring from reading as a flat dial.
+static inline float4 lobe(int i, int n, float t, float spread, float spin) {
     float f = float(i);
     float a = t * (0.34 + 0.09 * f) + 2.39996 * f;
     float b = t * (0.23 + 0.07 * f) + 1.61803 * f;
-    float orbit = spread * (0.72 + 0.28 * fract(f * 0.618));
-    return float4(orbit * cos(a) * cos(b),
-                  orbit * sin(a),
-                  orbit * cos(a) * sin(b),
-                  0.60 - 0.03 * f);
+    float wanderOrbit = spread * (0.72 + 0.28 * fract(f * 0.618));
+    float3 wander = wanderOrbit * float3(cos(a) * cos(b), sin(a), cos(a) * sin(b));
+
+    float theta = t + 6.28318531 * f / float(max(n, 1));
+    float tilt  = 0.42;
+    // The ring widens with the crowd, or six balls on a one-ball circle fuse
+    // into a solid donut. Stays well inside the shell at the widest.
+    float ringOrbit = spread * (0.78 + 0.06 * float(n));
+    float3 ring = ringOrbit * float3(cos(theta),
+                                     sin(theta) * cos(tilt),
+                                     sin(theta) * sin(tilt));
+
+    return float4(mix(wander, ring, spin), mix(0.60 - 0.03 * f, 0.58, spin));
 }
 
-// Lobe centres for this frame, relaxed so no two balls overlap. Purely a
-// function of the uniforms, so every fragment agrees and the clamped push
-// introduces no shading artefact. Returns the clamped session count.
-static inline int placeLobes(float t, float spread, int count, thread float4 *s) {
+// Lobe centres for this frame, relaxed so no two wandering balls overlap.
+// Purely a function of the uniforms, so every fragment agrees and the clamped
+// push introduces no shading artefact. The push fades out as the ring takes
+// over: even spacing already keeps them apart, and repulsion would only pull
+// the ring out of true. Returns the clamped session count.
+static inline int placeLobes(float t, float spread, int count, float spin,
+                             thread float4 *s) {
     int n = clamp(count, 0, maxLobes);
-    for (int i = 0; i < n; ++i) { s[i] = lobe(i, t, spread); }
+    for (int i = 0; i < n; ++i) { s[i] = lobe(i, n, t, spread, spin); }
 
     // Two passes of gentle mutual repulsion: any pair closer than their
     // combined ball radii drifts apart along the line joining them. The gain
@@ -65,7 +81,7 @@ static inline int placeLobes(float t, float spread, int count, thread float4 *s)
                 float  gapWanted = (s[i].w + s[j].w) * 0.58;
                 if (l < gapWanted) { push += d / l * (gapWanted - l) * 0.10; }
             }
-            s[i].xyz += push;
+            s[i].xyz += push * (1.0 - spin);
         }
     }
 
@@ -107,7 +123,7 @@ fragment float4 fmain(VOut in [[stage_in]],
                       texture2d<float> desktop [[texture(0)]]) {
     float2 sp = in.uv / 0.66;
     float4 lobes[maxLobes];
-    int    n = placeLobes(u.lobeTime, u.spread, u.count, lobes);
+    int    n = placeLobes(u.lobeTime, u.spread, u.count, u.spin, lobes);
 
     // Perspective, not orthographic: the ray fans out from the eye, so a lobe
     // nearer the viewer covers more pixels than the same lobe further back.
@@ -143,7 +159,8 @@ fragment float4 fmain(VOut in [[stage_in]],
             float3 d = p - lobes[j].xyz;
             float  ballRadius = lobes[j].w * 0.62;
             aura += sessionColour[j].rgb
-                  * exp(-tight * 0.16 * dot(d, d) / (ballRadius * ballRadius)) * dt * 0.14;
+                  * exp(-tight * 0.16 * dot(d, d) / (ballRadius * ballRadius))
+                  * dt * (0.14 + 0.30 * u.glow);
         }
 
         if (h <= 0.0) { continue; }
@@ -165,7 +182,7 @@ fragment float4 fmain(VOut in [[stage_in]],
             float  density = clamp((bulk * 0.35 + core * 7.0 + skin * 4.0) * dt, 0.0, 1.0);
             float3 tint = mix(sessionColour[j].rgb, float3(1.0, 0.98, 0.94),
                               clamp(core * 1.6, 0.0, 1.0));
-            emitted += tint * (1.0 + 0.7 * skin) * density * through;
+            emitted += tint * (1.0 + 0.7 * skin) * (1.0 + 0.55 * u.glow) * density * through;
             covered += density * through;
             through *= 1.0 - density;
         }
@@ -206,7 +223,10 @@ fragment float4 fmain(VOut in [[stage_in]],
     // screen-space gradient it is about a pixel wide wherever it lands.
     float grain = max(fwidth(nearest), 1e-5);
     float edge = smoothstep(-grain, grain, nearest);
-    float halo = 0.22 * pow(clamp(1.0 + nearest / 0.34, 0.0, 1.0), 3.0);
+    // Brighter *and* wider: a halo that only gains alpha still hugs the
+    // silhouette, and hugging reads as a harder edge rather than a glow.
+    float halo = (0.22 + 0.50 * u.glow)
+               * pow(clamp(1.0 + nearest / (0.34 + 0.22 * u.glow), 0.0, 1.0), 3.0);
     float lit  = edge * bodyA;
     float a    = lit + halo * (1.0 - edge);
     float3 c   = mix(glowTint, body, lit / max(a, 1e-4));

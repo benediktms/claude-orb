@@ -22,6 +22,8 @@ struct Uniforms {
     var lobeTime: Float = 0
     var spread: Float = 0
     var count: Int32 = 0
+    var glow: Float = 0
+    var spin: Float = 0
     var backdropOrigin = simd_float2()   // where our rect starts inside the capture
     var backdropSize = simd_float2(1, 1) // and how much of the capture it spans
 }
@@ -41,6 +43,11 @@ final class OrbView: MTKView, MTKViewDelegate {
     private var lobeSpeed = lobeRate(busy: 0)
     private var targetLobeSpeed = lobeRate(busy: 0)
     private let desktop: Desktop
+    private var hover = false
+    private var dragging = false
+    private var dragAnchor = NSPoint.zero
+    private var glow: Float = 0
+    private var spin: Float = 0
 
     init(frame: NSRect) {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -65,6 +72,36 @@ final class OrbView: MTKView, MTKViewDelegate {
     }
 
     override var isOpaque: Bool { false }
+
+    // ponytail: the tracking rect is the whole square view, so the transparent
+    // corners count as hover too. Mask it to the shell if that ever reads wrong.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds,
+                                       options: [.mouseEnteredAndExited, .activeAlways],
+                                       owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hover = true }
+    override func mouseExited(with event: NSEvent) { hover = false }
+
+    // We move the panel ourselves rather than leaning on
+    // `isMovableByWindowBackground`, because that drag runs its own event loop
+    // and we would never see the mouse go back up.
+    override func mouseDown(with event: NSEvent) {
+        dragging = true
+        dragAnchor = event.locationInWindow
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window else { return }
+        let origin = window.frame.origin
+        window.setFrameOrigin(NSPoint(x: origin.x + event.locationInWindow.x - dragAnchor.x,
+                                      y: origin.y + event.locationInWindow.y - dragAnchor.y))
+    }
+
+    override func mouseUp(with event: NSEvent) { dragging = false }
 
     /// One ball per session, most severe first, capped at `maxOrbLobes`.
     func setSessions(_ orbs: [Orb]) {
@@ -115,9 +152,12 @@ final class OrbView: MTKView, MTKViewDelegate {
             colours[i] += (targetColours[i] - colours[i]) * 0.08
         }
         lobeSpeed += (targetLobeSpeed - lobeSpeed) * 0.04
-        lobePhase += dt * lobeSpeed
+        let want = excitement(hover: hover, dragging: dragging)
+        glow += (want.glow - glow) * 0.10
+        spin += (want.spin - spin) * 0.06
+        lobePhase += dt * lobeSpeed * (1 + 1.8 * spin)
 
-        var u = Uniforms(lobeTime: lobePhase, spread: spread, count: count)
+        var u = Uniforms(lobeTime: lobePhase, spread: spread, count: count, glow: glow, spin: spin)
 
         // Our own rect mapped into whatever the capture currently covers, worked
         // out fresh every frame rather than assumed: that is what keeps a frame

@@ -18,6 +18,12 @@ func runSelfTest() {
     precondition(lobeSpread(busy: 99) == lobeSpread(busy: 5))
     precondition(lobeRate(busy: 0) > 0)
     precondition(lobeRate(busy: 99) == lobeRate(busy: 5))
+    precondition(excitement(hover: false, dragging: false) == (0, 0))
+    precondition(excitement(hover: true, dragging: false).glow > 0)
+    precondition(excitement(hover: true, dragging: false).spin == 0)
+    precondition(excitement(hover: false, dragging: true).glow
+                 > excitement(hover: true, dragging: false).glow)
+    precondition(excitement(hover: false, dragging: true).spin == 1)
     precondition(Orb.waiting.severity < Orb.busy.severity)
     precondition(Orb.busy.severity < Orb.idle.severity)
     precondition(Orb.busy.vector.z > Orb.busy.vector.y)
@@ -59,7 +65,8 @@ func runSelfTest() {
                  "cmux not installed under the expected bundle id")
 
     // A silent mismatch here corrupts every uniform after the count.
-    precondition(MemoryLayout<Uniforms>.stride == 32)
+    precondition(MemoryLayout<Uniforms>.stride == 40)
+    precondition(MemoryLayout<Uniforms>.offset(of: \.backdropOrigin) == 24)
 
     // Compiles the shader without opening a window — catches Metal syntax errors.
     let device = MTLCreateSystemDefaultDevice()!
