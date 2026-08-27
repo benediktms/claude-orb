@@ -423,8 +423,16 @@ fragment float4 fmain(VOut in [[stage_in]],
     // limb, plus a tight specular so the shell catches highlights the way a
     // wet film does. Frosting it milky hid the balls and killed the depth.
     float3 glass  = mix(glowTint * 0.55, glowTint, fres)
-                  * (0.45 + 0.55 * diff)
-                  + pow(diff, 30.0) * 1.7;
+                  * (0.45 + 0.55 * diff);
+
+    // Face-on the film is a dim tint, and a dim tint over a white page
+    // composites as grey shade rather than as glass — which is what made the
+    // orb a dark blob on a light backdrop. Over a pale one the film is matched
+    // to what is behind it instead, so face-on it disappears the way real glass
+    // does, while the limb keeps its bright wall. The specular is added after,
+    // so the glint survives the match.
+    if (lensed) { glass = mix(glass, mix(seen, max(glass, seen), fres), pale); }
+    glass += pow(diff, 30.0) * 1.7;
     float  shellA = clamp(0.05 + 0.95 * pow(fres, 2.1), 0.0, 1.0);
 
     // The balls sit *over* the glass rather than adding to it. Adding washed
