@@ -33,7 +33,8 @@ ball can be crackling while the next sits calm. A session at the prompt never
 arcs, whatever effort it will use when it resumes.
 
 The card repeats the same two facts in words — `repo  branch  ● high  opus` —
-using Claude Code's own effort glyphs and its `suggestion` blue.
+using Claude Code's own effort glyphs and its `suggestion` blue. Under them it
+names the cmux tab the session runs in, then what the session last said.
 
 Status comes from `claude agents --json`; model, effort and the live subagents
 are read out of the session transcript, whose format Anthropic documents as
@@ -66,6 +67,9 @@ surfaces at startup — or in `--selftest`, which builds the pipeline.
 - **Latest message per session:** the tail of that session's transcript at
   `~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl`. Text only; the entry
   format is internal to Claude Code, so every step fails soft.
+- **Tab name:** cmux records the session id it resumed a tab into (see below),
+  so the tab's own title — minus the status glyph cmux prefixes it with —
+  labels the card. A session outside cmux falls back to the roster's name.
 - **Click to jump:** cmux records the session id it resumed a tab into, as that
   tab's resume-binding checkpoint id. Matching it against `sessionId` is an
   identity, so `cmux rpc surface.focus` lands on the exact tab, and

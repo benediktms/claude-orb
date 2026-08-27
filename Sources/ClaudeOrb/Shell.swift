@@ -224,6 +224,8 @@ struct Row {
     let session: Session
     let snapshot: Snapshot
     let git: GitContext?
+    /// The cmux tab this session runs in, nil outside cmux.
+    var tabName: String?
 
     var message: String? { snapshot.message }
 }

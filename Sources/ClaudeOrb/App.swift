@@ -7,7 +7,6 @@ final class App: NSObject, NSApplicationDelegate {
     private let width: CGFloat = 320
     private let orbSize: CGFloat = 148
     private let controls: CGFloat = 34
-    private let cardHeight: CGFloat = 74
     private let gap: CGFloat = 8
 
     private var rows: [Row] = []
@@ -147,8 +146,10 @@ final class App: NSObject, NSApplicationDelegate {
 
     private func poll() {
         DispatchQueue.global(qos: .utility).async {
+            let tabs = cmuxTabNames(surfaces: cmuxBoundSurfaces())
             let rows = liveSessions().map { Row(session: $0, snapshot: snapshot($0),
-                                                git: gitContext($0.cwd)) }
+                                                git: gitContext($0.cwd),
+                                                tabName: tabs[$0.sessionId]) }
             DispatchQueue.main.async {
                 self.rows = rows
                 self.layout()
@@ -164,7 +165,8 @@ final class App: NSObject, NSApplicationDelegate {
         // real change — otherwise the highlight would blink every poll.
         let signature = rows.map { "\($0.session.pid)|\($0.session.status ?? "")|"
                                  + "\($0.session.waitingFor ?? "")|\($0.message ?? "")|\($0.git?.repo ?? "")/\($0.git?.branch ?? "")"
-                                 + "|\($0.snapshot.model)|\($0.snapshot.effort?.rawValue ?? "")|\($0.snapshot.agents)" }
+                                 + "|\($0.snapshot.model)|\($0.snapshot.effort?.rawValue ?? "")|\($0.snapshot.agents)"
+                                 + "|\($0.tabName ?? "")" }
             .joined(separator: ";")
         if signature == rendered { return }
         rendered = signature

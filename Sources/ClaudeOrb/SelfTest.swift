@@ -106,6 +106,20 @@ func runSelfTest() {
     precondition(cmuxSurfaces(list: list).count == 1)
     precondition(cmuxSurfaces(list: list).first?.sessionID == "sess-a")
     precondition(cmuxSurfaces(list: list).first?.paneID == "P1")
+    precondition(cmuxSurfaces(list: list).first?.tabName == "")   // no title, no name
+
+    let titled = Data("""
+    {"surfaces": [
+      {"id": "S1", "pane_id": "P1", "title": "\u{25D0} orb",
+       "resume_binding": {"checkpoint_id": "sess-a"}},
+      {"id": "S2", "pane_id": "P2", "title": "two words",
+       "resume_binding": {"checkpoint_id": "sess-b"}}
+    ]}
+    """.utf8)
+    let named = cmuxSurfaces(list: titled)
+    precondition(named.first?.tabName == "orb")          // cmux's status glyph is dropped
+    precondition(named.last?.tabName == "two words")     // a real name is left alone
+    precondition(cmuxTabNames(surfaces: named) == ["sess-a": "orb", "sess-b": "two words"])
 
     precondition(NSWorkspace.shared.urlForApplication(withBundleIdentifier: cmuxBundleID) != nil,
                  "cmux not installed under the expected bundle id")

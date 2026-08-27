@@ -63,8 +63,11 @@ final class CardView: NSVisualEffectView {
     override func mouseDown(with event: NSEvent) { focusInCmux(sessionID: sessionID) }
 }
 
+/// Shared with `App`, which sizes the panel and the springs from it.
+let cardHeight: CGFloat = 88
+
 func card(_ row: Row, width: CGFloat) -> CardView {
-    let height: CGFloat = 74
+    let height = cardHeight
     let view = CardView(frame: NSRect(x: 0, y: 0, width: width, height: height))
     view.sessionID = row.session.sessionId
     view.material = .hudWindow
@@ -81,26 +84,28 @@ func card(_ row: Row, width: CGFloat) -> CardView {
     view.addSubview(icon)
 
     let textWidth = width - 14 - 44
-
-    // Two meta lines, stacked down from the top: where the session is, then what
-    // it is running as. They are separate lines because a long branch name would
-    // otherwise truncate the effort and model away entirely.
-    let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
     let clip = NSMutableParagraphStyle()
     clip.lineBreakMode = .byTruncatingTail
-    func meta(_ parts: [(String, NSColor)]) -> NSAttributedString? {
-        let line = NSMutableAttributedString()
-        for (text, colour) in parts {
-            line.append(NSAttributedString(string: (line.length == 0 ? "" : "  ") + text, attributes: [
+
+    // Every text line of the card, top to bottom, each with the vertical space
+    // it takes. A line whose every segment is missing is never added, which is
+    // what lets a card carry three lines or five.
+    var stack: [(text: NSAttributedString, height: CGFloat)] = []
+    func add(_ parts: [(String, NSColor)], _ font: NSFont, _ lineHeight: CGFloat) {
+        let text = NSMutableAttributedString()
+        for (body, colour) in parts where !body.isEmpty {
+            text.append(NSAttributedString(string: (text.length == 0 ? "" : "  ") + body, attributes: [
                 .font: font, .paragraphStyle: clip, .foregroundColor: colour]))
         }
-        return line.length == 0 ? nil : line
+        if text.length > 0 { stack.append((text, lineHeight)) }
     }
 
+    // Where the session is, then what it is running as. Separate lines because
+    // a long branch name would otherwise truncate the effort and model away.
+    let mono = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
     var place: [(String, NSColor)] = []
     if let git = row.git {
-        place.append((git.repo, .secondaryLabelColor))
-        place.append((git.branch, branchColor))
+        place = [(git.repo, .secondaryLabelColor), (git.branch, branchColor)]
     }
     var spec: [(String, NSColor)] = []
     if let effort = row.snapshot.effort {
@@ -110,28 +115,27 @@ func card(_ row: Row, width: CGFloat) -> CardView {
         spec.append((row.snapshot.model.rawValue, claudeOrange))
     }
 
-    let lines = [meta(place), meta(spec)].compactMap { $0 }
-    for (i, line) in lines.enumerated() {
-        let field = NSTextField(labelWithAttributedString: line)
-        field.frame = NSRect(x: 14, y: height - 22 - CGFloat(i) * 14, width: textWidth, height: 14)
+    add(place, mono, 14)
+    add(spec, mono, 14)
+    // The cmux tab the session lives in, which is what the user named it. A
+    // session outside cmux has no tab and falls back to the roster's name.
+    add([((row.tabName ?? row.session.name).truncated(34), .white)],
+        .systemFont(ofSize: 12, weight: .semibold), 17)
+    // What it last said, then what it is doing now.
+    add([(row.message?.truncated(38) ?? "", .white)], .systemFont(ofSize: 11), 15)
+    add([(row.session.label, .secondaryLabelColor)], .systemFont(ofSize: 11), 14)
+
+    // Centred as a block, so a card missing a line stays centred rather than
+    // leaving a gap where that line would have been.
+    var y = (height + stack.reduce(0) { $0 + $1.height }) / 2
+    for (text, lineHeight) in stack {
+        y -= lineHeight
+        let field = NSTextField(labelWithAttributedString: text)
+        field.frame = NSRect(x: 14, y: y, width: textWidth, height: lineHeight)
         view.addSubview(field)
     }
 
-    // Half the height each missing line frees, so the card stays centred.
-    let centringLift = CGFloat(2 - lines.count) * 7
-
-    let title = NSTextField(labelWithString: (row.message ?? row.session.name).truncated(34))
-    title.frame = NSRect(x: 14, y: 21 + centringLift, width: textWidth, height: 16)
-    title.font = .systemFont(ofSize: 12, weight: .semibold)
-    title.textColor = .white
-    view.addSubview(title)
-
-    let subtitle = NSTextField(labelWithString: row.session.label)
-    subtitle.frame = NSRect(x: 14, y: 5 + centringLift, width: textWidth, height: 14)
-    subtitle.font = .systemFont(ofSize: 11)
-    subtitle.textColor = .secondaryLabelColor
-    view.addSubview(subtitle)
-
-    view.toolTip = "\(row.session.name) — \(row.session.cwd)\n\n\(row.message ?? "")\n\nClick to jump to this session"
+    view.toolTip = "\(row.tabName ?? row.session.name) — \(row.session.cwd)"
+        + "\n\n\(row.message ?? "")\n\nClick to jump to this session"
     return view
 }
