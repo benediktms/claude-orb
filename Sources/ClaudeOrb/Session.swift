@@ -188,11 +188,11 @@ struct Ball {
     /// rgb is the colour, w is the radius — the shader ignored the alpha
     /// channel, so the radius rides along in the buffer already there.
     ///
-    /// A helper is Claude orange rather than a status colour: it has no status
+    /// A helper is white rather than a status colour: it has no status
     /// of its own to report, and one hue for "someone else's agent" separates
     /// the fleet from the roster at a glance.
     var vector: simd_float4 {
-        var v = child ? claudeOrange.vector : orb.vector
+        var v = child ? NSColor.white.vector : orb.vector
         v.w = radius
         return v
     }

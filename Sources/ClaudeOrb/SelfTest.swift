@@ -70,7 +70,7 @@ func runSelfTest() {
     precondition(shown.suffix(2).allSatisfy(\.child))                 // helpers trail the roster
     precondition(shown[0].arc > 0 && shown[1].arc == 0)              // per ball, not per orb
     precondition(shown.suffix(2).allSatisfy { $0.arc == 0 })         // too small to carry a bolt
-    precondition(shown.suffix(2).allSatisfy { $0.vector.x > $0.vector.z })  // helpers are orange
+    precondition(shown.suffix(2).allSatisfy { $0.vector.x == 1 && $0.vector.z == 1 })  // helpers are white
     precondition(matched([1, 2] as [Float], to: [9, 9, 9]) == [1, 2, 9])
     precondition(balls(Array(repeating: heavy, count: 9)).count == maxOrbLobes)
 

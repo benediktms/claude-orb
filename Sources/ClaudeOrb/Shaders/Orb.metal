@@ -232,18 +232,23 @@ static inline int placeLobes(float t, float spread, int count, float spin,
 
     // Two passes of gentle mutual repulsion: any pair closer than their
     // combined ball radii drifts apart along the line joining them. The gain
-    // stays low, because a stiff push visibly snaps.
+    // stays low, because a stiff push visibly snaps. Sessions and pebbles
+    // repel only their own kind — a pebble is a passenger, so letting it shove
+    // a session off its orbit made the roster jitter for something that
+    // carries no status of its own.
     for (int pass = 0; pass < 2; ++pass) {
         for (int i = 0; i < n; ++i) {
+            bool   iChild = colour[i].w < childCut;
             float3 push = float3(0.0);
             for (int j = 0; j < n; ++j) {
                 if (j == i) { continue; }
+                if ((colour[j].w < childCut) != iChild) { continue; }
                 float3 d = s[i].xyz - s[j].xyz;
                 float  l = max(length(d), 1e-3);
                 float  gapWanted = (s[i].w + s[j].w) * 0.58;
                 if (l < gapWanted) { push += d / l * (gapWanted - l) * 0.10; }
             }
-            s[i].xyz += push * (colour[i].w < childCut ? 1.0 : 1.0 - spin);
+            s[i].xyz += push * (iChild ? 1.0 : 1.0 - spin);
         }
     }
 
@@ -341,12 +346,16 @@ fragment float4 fmain(VOut in [[stage_in]],
 
             // Three shells to a ball: the body, a white-hot centre, and a thin
             // bright skin at its own limb, so each one reads as a lit bubble
-            // rather than a flat disc of colour.
-            float  bulk = exp(-tight * q);
-            float  core = exp(-tight * 3.0 * q);
-            float  skin = exp(-60.0 * (r - 0.96) * (r - 0.96));
-            float  density = clamp((bulk * 0.35 + core * 7.0 + skin * 4.0)
-                                   * dt * lit(ballRadius), 0.0, 1.0);
+            // rather than a flat disc of colour. A subagent's pebble drops the
+            // centre and the skin and keeps only a wide, weak body, so it reads
+            // as a wisp of vapour riding along instead of a hard little bead.
+            bool   child = sessionColour[j].w < childCut;
+            float  bulk = exp(-tight * (child ? 0.30 : 1.0) * q);
+            float  core = child ? 0.0 : exp(-tight * 3.0 * q);
+            float  skin = child ? 0.0 : exp(-60.0 * (r - 0.96) * (r - 0.96));
+            float  density = clamp((bulk * (child ? 1.1 : 0.35) + core * 7.0 + skin * 4.0)
+                                   * dt * lit(ballRadius) * (child ? 0.55 : 1.0),
+                                   0.0, 1.0);
             // The white-hot centre is a fraction of the ball wide, so on a
             // pebble it covers the whole visible disc and the hue is lost —
             // it went white the moment it was bright enough to see. Narrowed
