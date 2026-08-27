@@ -7,5 +7,5 @@ if pgrep -f "$BIN" >/dev/null 2>&1; then
     exit 0
 fi
 swift build --package-path "$DIR" -c release >/dev/null
-nohup "$BIN" >/dev/null 2>&1 &
+nohup "$BIN" "$@" >/dev/null 2>&1 &
 echo "ccorb: started"

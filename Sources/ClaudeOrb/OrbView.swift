@@ -17,10 +17,13 @@ let shaderSource: String = {
     return source
 }()
 
+/// Field for field, and in this order, the same as `Uniforms` in `Orb.metal`.
 struct Uniforms {
     var lobeTime: Float = 0
     var spread: Float = 0
     var count: Int32 = 0
+    var backdropOrigin = simd_float2()   // where our rect starts inside the capture
+    var backdropSize = simd_float2(1, 1) // and how much of the capture it spans
 }
 
 // MARK: - Orb view
@@ -29,6 +32,7 @@ final class OrbView: MTKView, MTKViewDelegate {
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
     private var colours: [simd_float4] = [simd_float4()]
+    private var targetColours: [simd_float4] = [simd_float4()]
     private var count: Int32 = 0
     private var lastFrame = CACurrentMediaTime()
     private var spread = lobeSpread(busy: 0)
@@ -36,6 +40,7 @@ final class OrbView: MTKView, MTKViewDelegate {
     private var lobePhase: Float = 0
     private var lobeSpeed = lobeRate(busy: 0)
     private var targetLobeSpeed = lobeRate(busy: 0)
+    private let desktop: Desktop
 
     init(frame: NSRect) {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -44,6 +49,7 @@ final class OrbView: MTKView, MTKViewDelegate {
         }
         self.queue = queue
         self.pipeline = OrbView.makePipeline(device)
+        self.desktop = Desktop(device: device)
         super.init(frame: frame, device: device)
 
         delegate = self
@@ -53,7 +59,9 @@ final class OrbView: MTKView, MTKViewDelegate {
         (layer as? CAMetalLayer)?.isOpaque = false
         enableSetNeedsDisplay = false
         isPaused = false
-        preferredFramesPerSecond = 30      // a slow swirl; 60 buys nothing but battery drain
+        // The swirl itself would be happy at 30, but the shell refracts the live
+        // desktop now, so anything moving behind the orb stutters if we lag it.
+        preferredFramesPerSecond = 60
     }
 
     override var isOpaque: Bool { false }
@@ -61,7 +69,12 @@ final class OrbView: MTKView, MTKViewDelegate {
     /// One ball per session, most severe first, capped at `maxOrbLobes`.
     func setSessions(_ orbs: [Orb]) {
         let shown = Array(orbs.prefix(maxOrbLobes))
-        colours = shown.isEmpty ? [simd_float4()] : shown.map(\.vector)
+        let wanted = shown.isEmpty ? [simd_float4()] : shown.map(\.vector)
+        // Only the slots already on screen ease; one that has just appeared, or
+        // the whole set after an empty orb, starts at its own colour, because
+        // fading a new ball up out of black reads as a glitch.
+        colours = count == 0 ? wanted : matched(colours, to: wanted)
+        targetColours = wanted
         count = Int32(shown.count)
 
         let busy = orbs.filter { $0 == .busy }.count
@@ -98,16 +111,42 @@ final class OrbView: MTKView, MTKViewDelegate {
         let dt = Float(min(now - lastFrame, 0.1))   // clamped so a stall cannot jump the phase
         lastFrame = now
         spread += (targetSpread - spread) * 0.04    // ease into the new velocity
+        for i in colours.indices {                 // and wash into the new status colours
+            colours[i] += (targetColours[i] - colours[i]) * 0.08
+        }
         lobeSpeed += (targetLobeSpeed - lobeSpeed) * 0.04
         lobePhase += dt * lobeSpeed
 
         var u = Uniforms(lobeTime: lobePhase, spread: spread, count: count)
+
+        // Our own rect mapped into whatever the capture currently covers, worked
+        // out fresh every frame rather than assumed: that is what keeps a frame
+        // arriving a moment late registered under the orb instead of sliding.
+        if let mine = window?.convertToScreen(convert(bounds, to: nil)) {
+            desktop.follow(mine)
+            let seen = desktop.captured
+            if seen.width > 0, seen.height > 0 {
+                u.backdropOrigin = simd_float2(Float((mine.minX - seen.minX) / seen.width),
+                                               Float((seen.maxY - mine.maxY) / seen.height))
+                u.backdropSize = simd_float2(Float(mine.width / seen.width),
+                                             Float(mine.height / seen.height))
+            }
+        }
+
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+        encoder.setFragmentTexture(desktop.texture, index: 0)   // nil until granted
         colours.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         buffer.present(drawable)
         buffer.commit()
     }
+}
+
+/// `current` resized to `wanted`'s length: slots that survive keep the colour
+/// they are showing, so they can ease, and a slot that has just appeared takes
+/// its target straight away.
+func matched(_ current: [simd_float4], to wanted: [simd_float4]) -> [simd_float4] {
+    wanted.indices.map { $0 < current.count ? current[$0] : wanted[$0] }
 }

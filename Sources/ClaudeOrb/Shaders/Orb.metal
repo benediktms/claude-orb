@@ -8,11 +8,14 @@ constant int   steps = 48;
 constant int   maxLobes = 6;
 constant float camera = 2.6;         // eye distance; smaller exaggerates depth
 constant float3 sheen = float3(0.66, 0.76, 0.96);
+constant float refraction = 0.30;    // how far the shell drags the desktop behind it
 
 struct Uniforms {
     float  lobeTime;
     float  spread;
     int    count;
+    float2 backdropOrigin;   // where the orb's own rect sits inside the capture
+    float2 backdropSize;     // and how much of the capture it spans
 };
 
 struct VOut {
@@ -100,7 +103,8 @@ static inline float shellField(float3 p, int count, thread const float4 *lobes,
 
 fragment float4 fmain(VOut in [[stage_in]],
                       constant Uniforms &u [[buffer(0)]],
-                      constant float4 *sessionColour [[buffer(1)]]) {
+                      constant float4 *sessionColour [[buffer(1)]],
+                      texture2d<float> desktop [[texture(0)]]) {
     float2 sp = in.uv / 0.66;
     float4 lobes[maxLobes];
     int    n = placeLobes(u.lobeTime, u.spread, u.count, lobes);
@@ -131,6 +135,17 @@ fragment float4 fmain(VOut in [[stage_in]],
         float3 grad;
         float  h = shellField(p, n, lobes, grad);
         nearest = max(nearest, h);
+
+        // A wide, unoccluded bleed, kept faint: enough to tint the dark volume
+        // around a ball, not enough to wash the shell out. Gathered outside the
+        // shell as well, so it can colour the glass film and the halo.
+        for (int j = 0; j < n; ++j) {
+            float3 d = p - lobes[j].xyz;
+            float  ballRadius = lobes[j].w * 0.62;
+            aura += sessionColour[j].rgb
+                  * exp(-tight * 0.16 * dot(d, d) / (ballRadius * ballRadius)) * dt * 0.14;
+        }
+
         if (h <= 0.0) { continue; }
         if (!entered) { entered = true; nrm = normalize(grad); }
 
@@ -153,10 +168,6 @@ fragment float4 fmain(VOut in [[stage_in]],
             emitted += tint * (1.0 + 0.7 * skin) * density * through;
             covered += density * through;
             through *= 1.0 - density;
-
-            // A wide, unoccluded bleed, kept faint: enough to tint the dark
-            // volume around a ball, not enough to wash the shell out.
-            aura += sessionColour[j].rgb * exp(-tight * 0.16 * q) * dt * 0.14;
         }
     }
 
@@ -164,10 +175,18 @@ fragment float4 fmain(VOut in [[stage_in]],
     float  diff = clamp(dot(nrm, sun), 0.0, 1.0);
     float  fres = clamp(1.0 - abs(dot(nrm, ray)), 0.0, 1.0);
 
+    // The film and the halo glow in the light leaking out of the balls behind
+    // that very pixel, so an orange session haloes orange and a blue one blue,
+    // and a mixed orb gradates instead of averaging to grey. No white mixed in:
+    // the specular below is the only glint, so the hue stays fully saturated.
+    // `sheen` is just the fallback for an orb with nothing inside it.
+    float  bleed    = max(aura.r, max(aura.g, aura.b));
+    float3 glowTint = bleed > 1e-4 ? aura / bleed : sheen;
+
     // Soap-bubble glass: all but invisible face-on, a bright thin wall at the
     // limb, plus a tight specular so the shell catches highlights the way a
     // wet film does. Frosting it milky hid the balls and killed the depth.
-    float3 glass  = mix(float3(0.42, 0.58, 0.86), sheen, fres)
+    float3 glass  = mix(glowTint * 0.55, glowTint, fres)
                   * (0.45 + 0.55 * diff)
                   + pow(diff, 30.0) * 1.7;
     float  shellA = clamp(0.05 + 0.95 * pow(fres, 2.1), 0.0, 1.0);
@@ -186,6 +205,29 @@ fragment float4 fmain(VOut in [[stage_in]],
     float halo = 0.22 * pow(clamp(1.0 + nearest / 0.55, 0.0, 1.0), 3.0);
     float lit  = edge * bodyA;
     float a    = lit + halo * (1.0 - edge);
-    float3 c   = mix(sheen, body, lit / max(a, 1e-4));
-    return float4(c * a, a);
+    float3 c   = mix(glowTint, body, lit / max(a, 1e-4));
+    float3 pre = c * a;                          // the blend expects premultiplied
+
+    // The shell is a lens over the desktop behind it. Offsetting along the
+    // refracted ray leaves the centre untouched, where the film faces the eye
+    // and bends nothing — so the orb stays as see-through as it was — and
+    // displaces hardest at the limb, which is where glass actually shows.
+    //
+    // Wherever the lens is painted the pixel must go opaque: the real desktop
+    // showing through a displaced copy of itself is a double image.
+    if (!is_null_texture(desktop)) {
+        constexpr sampler bilinear(mag_filter::linear, min_filter::linear,
+                                   address::clamp_to_edge);
+        // The *deviation*, not the refracted ray itself: the ray already fans
+        // out with perspective, and keeping that term slid the whole interior
+        // sideways instead of bending it.
+        float2 bend  = (refract(ray, nrm, 1.0 / 1.34) - ray).xy * refraction * edge;
+        // The capture runs top-down, so v is flipped and so is the bend's v.
+        float2 me    = float2(in.uv.x, -in.uv.y) * 0.5 + 0.5;
+        float2 base  = u.backdropOrigin + (me + float2(bend.x, -bend.y)) * u.backdropSize;
+        float3 seen  = desktop.sample(bilinear, base).rgb;
+        pre += seen * edge * (1.0 - a);
+        a   += edge * (1.0 - a);
+    }
+    return float4(pre, a);
 }

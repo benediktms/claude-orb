@@ -22,6 +22,10 @@ func runSelfTest() {
     precondition(Orb.busy.severity < Orb.idle.severity)
     precondition(Orb.busy.vector.z > Orb.busy.vector.y)
 
+    let showing = [Orb.busy.vector, Orb.idle.vector]
+    precondition(matched(showing, to: [Orb.waiting.vector]) == [Orb.busy.vector])   // eases
+    precondition(matched(showing, to: showing + [Orb.none.vector]).last == Orb.none.vector)
+
     var spring = Spring(value: 0, target: 1, delay: 0.1)
     spring.step(1.0 / 60)
     precondition(spring.value == 0)
@@ -53,6 +57,9 @@ func runSelfTest() {
 
     precondition(NSWorkspace.shared.urlForApplication(withBundleIdentifier: cmuxBundleID) != nil,
                  "cmux not installed under the expected bundle id")
+
+    // A silent mismatch here corrupts every uniform after the count.
+    precondition(MemoryLayout<Uniforms>.stride == 32)
 
     // Compiles the shader without opening a window — catches Metal syntax errors.
     let device = MTLCreateSystemDefaultDevice()!
