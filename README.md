@@ -27,8 +27,8 @@ right-click quits.
 Each session is one ball inside the shell, and each subagent it currently has in
 flight is a smaller one alongside. Colour is status — waiting, busy, idle — size
 is the model, so an opus session outweighs a haiku one and a helper is a pebble
-next to its parent. A ball that is *working* at `high` effort or above has
-lightning crawling over it, fainter at `high` and full strength at `max`, so one
+next to its parent. A ball that is *working* at `xhigh` effort or above has
+lightning crawling over it, heavier at `max`, so one
 ball can be crackling while the next sits calm. A session at the prompt never
 arcs, whatever effort it will use when it resumes.
 

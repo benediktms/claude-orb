@@ -152,8 +152,7 @@ enum Effort: String {
 
     var intensity: Float {
         switch self {
-        case .low, .medium: return 0
-        case .high:         return 0.28   // barely there
+        case .low, .medium, .high: return 0
         case .xhigh:        return 0.62
         case .max:          return 1.00
         }

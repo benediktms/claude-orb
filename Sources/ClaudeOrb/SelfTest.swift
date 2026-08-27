@@ -46,8 +46,8 @@ func runSelfTest() {
     precondition(Model.sonnet.scale > Model.haiku.scale)
     precondition(Effort.medium.intensity == 0)
     precondition(Effort.max.intensity > Effort.xhigh.intensity)
-    precondition(Effort.xhigh.intensity > Effort.high.intensity)
-    precondition(Effort.high.intensity > 0)
+    precondition(Effort.high.intensity == 0)
+    precondition(Effort.xhigh.intensity > 0)
     precondition(Effort(rawValue: "xhigh") == .xhigh)
     precondition(Effort.max.symbol != Effort.high.symbol)
 
@@ -62,7 +62,7 @@ func runSelfTest() {
     func row(_ status: String, _ snap: Snapshot) -> Row {
         Row(session: s(status), snapshot: snap, git: nil)
     }
-    let heavy = row("busy", Snapshot(effort: .high, model: .opus, agents: [.haiku, .sonnet]))
+    let heavy = row("busy", Snapshot(effort: .xhigh, model: .opus, agents: [.haiku, .sonnet]))
     let calm  = row("idle", Snapshot(effort: .low, model: .sonnet))
     let shown = balls([calm, heavy])
     precondition(shown.count == 4)                                   // 2 sessions + 2 helpers

@@ -2,7 +2,7 @@
 using namespace metal;
 
 constant float tight = 3.0;          // lobe falloff; lower fuses them more
-constant float coreRadius = 0.68;
+constant float coreRadius = 0.76;
 constant float bound = 1.70;         // encloses every lobe, so the march can stop
 constant int   steps = 144;
 constant int   maxLobes = 10;
@@ -79,55 +79,71 @@ static inline float3 vnoised(float2 p) {
 // set in pixels. Two octaves are unioned with min() rather than summed —
 // summing lights only the points where both octaves happen to vanish at once,
 // which is sparkle, where a union of two crease sets is a fork.
-constant float kBase   = 0.90;   // azimuthal offset; its ratio to kRadial is
-constant float kRadial = 2.25;   // what keeps creases off the radius
+constant float kSpread = 0.95;   // noise cells across the ball's chart — density lives here
+constant float kFace   = 0.40;   // how much of a bolt survives away from the limb
 constant float kLac    = 2.20;   // octave separation
-constant float kFoot   = 1.35;   // the warp's share of the footprint — tune here
+constant float kFoot   = 1.70;   // the warp's share of the footprint — tune here
 constant float kCore   = 1.30;   // core width, ~1.75 px
 constant float kSkirt  = 0.055;  // corona width, ~8.5 px
-constant float kRate   = 5.0;    // strike groups per unit of lobeTime
+constant float kRate   = 2.0;    // strike groups per unit of lobeTime, which
+                                 // runs at 1.6-3.4/s: a strike every ~0.3s
 
 static inline float3 filament(float2 dir, float rr, float t, float fp, float seed) {
     t -= 1024.0 * floor(t * (1.0 / 1024.0));   // float32 runs out of fraction past ~8e6
 
-    // The skin. A thin glowing sheet on a sphere is brightest at the limb,
-    // because that is where you look along it rather than through it, and the
-    // amount of that is exactly 1-nz. Zero at 1.26, which is where the caller
+    // The skin. A discharge crawls over the whole of the ball, so a bolt is lit
+    // everywhere on it and merely *brighter* at the limb, where the sheet is
+    // seen edge-on rather than through. Zero at 1.26, which is where the caller
     // culls, so the cull cannot show as an arc of a circle.
     float nz   = sqrt(max(1.0 - rr * rr, 0.0));
     float c1   = 1.0 - nz;
-    float skin = c1 * c1 * c1 * smoothstep(1.26, 0.96, rr);
+    float skin = (kFace + (1.0 - kFace) * c1 * c1) * smoothstep(1.26, 0.96, rr);
     if (skin < 0.003) { return float3(0.0); }
+
+    // The chart the noise is sampled in: the sphere flattened out from the
+    // point facing away, which is smooth straight through the centre and
+    // stretches towards the limb by exactly as much as the sphere's own
+    // curvature squashes it there. Sampling over the raw screen direction
+    // instead makes every crease a spoke aimed at the centre, and sampling over
+    // the flat disc paints a decal rather than something lying on a surface.
+    float  nzc  = max(nz, 0.20);        // parks the limb's singularity
+    float  arc  = 2.0 * rr / (1.0 + nzc);
+    float  dadr = (2.0 / (1.0 + nzc)) * (1.0 + rr * rr / (nzc * (1.0 + nzc)));
+    float2 P    = dir * arc;
 
     // Strike and decay, not a symmetric blink: a discharge is a fast rise, a
     // fast fall, and a channel still glowing behind it. Phase is offset per
     // patch of surface and per ball, so nothing strikes in lockstep, and around
     // half the slots are duds, which is what makes the rhythm read as weather
     // rather than as a metronome.
-    float seg = vnoise(dir * (0.90 + 0.80 * rr) + seed);
+    float seg = vnoise(P * 0.95 + seed);
     float ph  = t * kRate + seed * 3.7 + seg * 1.35;
     float idx = floor(ph);
     float fr  = ph - idx;
     idx -= 512.0 * floor(idx * (1.0 / 512.0));
-    float amp = smoothstep(0.30, 0.74, hash21(float2(idx, seed + 3.1)));
-    float env = amp * smoothstep(0.0, 0.06, fr)
-              * (exp2(-fr * 7.0) + 0.16 * exp2(-fr * 1.7));
+    float amp = smoothstep(0.32, 0.78, hash21(float2(idx, seed + 3.1)));
+    // The decay constants are tied to kRate, not to the slot: a slot is now
+    // most of a second, and a flash that lasted a fixed fraction of it would be
+    // a swell rather than a strike. Roughly 150 ms of bolt, then the channel
+    // glowing down, then a dark second.
+    float env = amp * smoothstep(0.0, 0.08, fr)
+              * (exp2(-fr * 11.0) + 0.16 * exp2(-fr * 3.5));
     if (env < 0.004) { return float3(0.0); }
 
     // A divergence-free warp: the curl of a scalar field shears the sampling
     // frame *along* its own contours, which drags creases out into long sinuous
     // bolts. A plain warp squashes them instead, and a squashed crease buckles
     // back into a spoke. One lookup, because the gradient comes with it.
-    float3 wn   = vnoised(dir * 1.90 + t * 0.21);
+    float3 wn   = vnoised(P * 1.90 + t * 0.21);
     float2 warp = float2(wn.z, -wn.y);
 
-    float2 q = dir * (kBase + kRadial * rr) + warp * (0.60 + 1.15 * rr);
+    float2 q = P * kSpread + warp * (0.25 + 0.45 * arc);
     float  z = t * 0.30;
 
     // How much of q one pixel covers, worked out rather than measured: this
     // runs behind the caller's `continue`, and a derivative taken in branched
     // flow reads whatever the lanes that took the other path were holding.
-    float foot = fp * (kRadial + (kBase + kRadial * rr) / max(rr, 0.35)) * kFoot;
+    float foot = fp * kSpread * dadr * kFoot;   // radial: the larger of the two
 
     float2 mq = q;
     float  mz = z;
@@ -438,7 +454,7 @@ fragment float4 fmain(VOut in [[stage_in]],
         // session would throw a dimmer bolt than a pale one.
         float3 hue = sessionColour[j].rgb;
         hue *= 1.0 / max(max(hue.r, max(hue.g, hue.b)), 1e-3);
-        float  g = 3.5 * sessionArc[j] * (1.0 + 0.6 * u.glow) * fl.z;
+        float  g = 2.3 * sessionArc[j] * (1.0 + 0.6 * u.glow) * fl.z;
 
         // White core, coloured corona, split by width rather than by
         // brightness, so a faint strike is still a white line with a hue around
