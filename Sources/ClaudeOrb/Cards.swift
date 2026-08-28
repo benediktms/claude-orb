@@ -126,7 +126,7 @@ func card(_ row: Row, width: CGFloat) -> CardView {
     }
     var spec: [(String, NSColor)] = []
     if let effort = row.snapshot.effort {
-        spec.append((effort.symbol + " " + effort.rawValue, effortColor))
+        spec.append((effort.symbol + " " + effort.rawValue, effort.color))
     }
     if row.snapshot.model != .unknown {
         spec.append((row.snapshot.model.rawValue, claudeOrange))

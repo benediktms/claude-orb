@@ -158,13 +158,6 @@ var branchColor: NSColor {
                  : NSColor(srgbRed: 0.56, green: 0.73, blue: 0.94, alpha: 1)
 }
 
-/// `suggestion` from Claude Code's own dark theme, which is the colour it draws
-/// the effort glyph in, alongside a saturated counterpart for the light pane.
-var effortColor: NSColor {
-    lightDesktop ? NSColor(srgbRed: 0.40, green: 0.06, blue: 0.92, alpha: 1)
-                 : NSColor(srgbRed: 177 / 255, green: 185 / 255, blue: 249 / 255, alpha: 1)
-}
-
 /// Claude orange, from the same theme, lifted about a fifth. Not the orange the
 /// waiting status uses — that one is a signal, and neither a model name nor a
 /// helper is. The lift is for the card glass: orange sits mid-brightness, so it
@@ -215,6 +208,23 @@ enum Effort: String {
         case .low, .medium, .high: return 0
         case .xhigh:        return 0.62
         case .max:          return 1.00
+        }
+    }
+
+    /// The colour Claude Code's own effort slider draws this rung in, sampled
+    /// from it, with a saturated counterpart for the light pane.
+    var color: NSColor {
+        func pick(_ light: (Int, Int, Int), _ dark: (Int, Int, Int)) -> NSColor {
+            let c = lightDesktop ? light : dark
+            return NSColor(srgbRed: CGFloat(c.0) / 255, green: CGFloat(c.1) / 255,
+                           blue: CGFloat(c.2) / 255, alpha: 1)
+        }
+        switch self {
+        case .low:    return pick((176, 116, 0),  (253, 192, 53))
+        case .medium: return pick((15, 122, 61),  (75, 186, 106))
+        case .high:   return pick((102, 15, 235), (178, 186, 246))
+        case .xhigh:  return pick((122, 34, 232), (178, 136, 251))
+        case .max:    return pick((192, 32, 28),  (234, 95, 92))
         }
     }
 
