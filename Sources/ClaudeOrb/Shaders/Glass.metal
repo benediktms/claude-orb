@@ -13,6 +13,7 @@ struct GlassUniforms {
     float  radius;           // corner radius, in points
     float  highlight;        // 0 resting, 1 hovered
     float  hasBackdrop;      // 0 until the capture is granted and running
+    float  light;            // 1 when the desktop is in light mode
 };
 
 struct GlassVertex {
@@ -45,6 +46,12 @@ constant int   taps = 12;            // spiral samples per fragment
 /// clears it. This is the one knob on the trade: raise it and the card is more
 /// see-through over bright content, lower it and the labels read better.
 constant float ceiling = 0.52;
+
+/// The same knob mirrored for a light desktop, where the labels are dark on a
+/// pale pane and the trade runs the other way: how much *darkness* a backdrop is
+/// allowed to keep before black text stops clearing it. Tighter than the dark
+/// ceiling because black on near-white is the less forgiving of the two.
+constant float floorRoom = 0.14;
 
 /// Enough of a hash to turn the spiral's own pattern into noise. Without it a
 /// high-contrast backdrop — terminal text — prints the sample pattern into the
@@ -110,7 +117,7 @@ fragment float4 glassFragment(GlassVertex in [[stage_in]],
     } else {
         // No capture grant: a plain dark pane, which is what the cards looked
         // like before they refracted anything.
-        colour = float3(0.13);
+        colour = u.light > 0.5 ? float3(0.90) : float3(0.13);
     }
 
     // Every label on the card is light on dark, so the pane needs a brightness
@@ -119,15 +126,23 @@ fragment float4 glassFragment(GlassVertex in [[stage_in]],
     // mixing towards grey keeps the backdrop's own colour and structure, and is
     // monotone — a bright window scrolling past darkens the glass smoothly
     // instead of crossing a threshold.
+    // On a light desktop the whole trade is mirrored: the pane needs a darkness
+    // ceiling instead of a brightness one, and lifts towards black instead of
+    // white. Inverting the colour and running the identical curve is that
+    // mirror — every constant below then means the same thing in both modes.
+    bool pale = u.light > 0.5;
+    if (pale) { colour = 1.0 - colour; }
+    float cap = pale ? floorRoom : ceiling;
+
     float luma = dot(colour, float3(0.2126, 0.7152, 0.0722));
-    float headroom = saturate(1.0 - luma / ceiling);
+    float headroom = saturate(1.0 - luma / cap);
     // A rolloff, not a clamp. Clamping normalises each fragment on its own, so
     // everything above the ceiling lands exactly on it and the glass goes flat —
     // a white page and a grey window behind it come out the same colour. This
     // curve is monotone and never quite reaches the ceiling, so what is behind
     // the card still differs from itself. Scaling the colour by the curve rather
     // than curving each channel keeps the backdrop's hue.
-    float rolled = luma / (1.0 + luma / ceiling);
+    float rolled = luma / (1.0 + luma / cap);
     colour *= rolled / max(luma, 1e-4);
     // Then the glass's own white lift — but only as far as the ceiling leaves
     // room for. Lifting a backdrop that is already at the ceiling only crushes
@@ -135,11 +150,12 @@ fragment float4 glassFragment(GlassVertex in [[stage_in]],
     // The hover's share is unconditional, or hovering over a white window would
     // change nothing but the rim.
     colour = mix(colour, float3(1.0), 0.09 * headroom + 0.07 * u.highlight);
+    if (pale) { colour = 1.0 - colour; }
 
     // And the specular edge, brightest along the top where the light sits.
     float edge = smoothstep(2.2, 0.0, abs(d + 1.0));
     float top = 0.55 + 0.45 * saturate(-centred.y / max(halfSize.y, 1.0));
-    colour += edge * top * (0.22 + 0.30 * u.highlight);
+    colour += (pale ? -0.6 : 1.0) * edge * top * (0.22 + 0.30 * u.highlight);
 
     return float4(colour * coverage, coverage);   // premultiplied, as the orb emits
 }
