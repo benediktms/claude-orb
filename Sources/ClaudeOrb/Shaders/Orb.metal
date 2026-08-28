@@ -319,7 +319,14 @@ fragment float4 fmain(VOut in [[stage_in]],
     constexpr sampler bilinear(mag_filter::linear, min_filter::linear,
                                address::clamp_to_edge);
     float  pale = 0.0;
-    if (!is_null_texture(desktop)) {
+    // Not merely whether there is a texture, but whether it is aimed at us. A
+    // drag onto another display leaves the registration pointing off the far edge
+    // of a capture of the display we have left, and sampling there clamps to an
+    // edge column — from which the orb concluded the desktop behind it was dark
+    // and rendered its dark-desktop appearance over a white page.
+    bool aimed = all(u.backdropOrigin > -0.02)
+              && all(u.backdropOrigin + u.backdropSize < 1.02);
+    if (aimed && !is_null_texture(desktop)) {
         float2 straight = float2(in.uv.x, -in.uv.y) * 0.5 + 0.5;
         float3 behind = desktop.sample(bilinear,
                                        u.backdropOrigin + straight * u.backdropSize).rgb;
@@ -447,7 +454,7 @@ fragment float4 fmain(VOut in [[stage_in]],
     // displaces hardest at the limb, which is where glass actually shows.
     // Outside the shell the bend is zero, so this is the plain backdrop, which
     // is what the wash below reads.
-    bool   lensed = !is_null_texture(desktop);
+    bool   lensed = aimed && !is_null_texture(desktop);
     float3 seen   = float3(0.0);
     if (lensed) {
         // The *deviation*, not the refracted ray itself: the ray already fans

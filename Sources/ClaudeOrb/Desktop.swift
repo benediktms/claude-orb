@@ -99,12 +99,18 @@ final class Desktop: NSObject, SCStreamOutput {
         guard let screen = NSScreen.screens.first(where: { $0.frame.intersects(orb) }),
               let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         else { return }
-        guard id.uint32Value != display || !captured.contains(orb) else { return }
-        guard !moving, !aiming else { return }
+        let moved = id.uint32Value != display
+        guard moved || !captured.contains(orb) else { return }
+        // Re-aiming is skipped mid-drag because a live stream takes a few frames
+        // to honour a new source rect, and clamped edges are easier to miss than
+        // the whole backdrop sliding. A change of display is the exception: the
+        // registration is then pointing at a capture of a screen we have left, so
+        // there is no good frame to wait for.
+        guard !aiming, moved || !moving else { return }
 
         // A filter is bound to the display it was built against, so a new source
         // rect cannot walk an existing stream onto another monitor.
-        if id.uint32Value != display { drop() }
+        if moved { drop() }
 
         display = id.uint32Value
         scale = screen.backingScaleFactor

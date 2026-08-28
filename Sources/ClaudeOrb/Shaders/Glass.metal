@@ -75,8 +75,19 @@ fragment float4 glassFragment(GlassVertex in [[stage_in]],
     // bends and brightens.
     float rim = saturate(1.0 + d / lensDepth);
 
+    // The capture is aimed at the whole panel, but a drag — a drag onto another
+    // display above all — leaves the card outside the captured region for as long
+    // as the aim takes to catch up, and sampling outside it clamps to whatever
+    // colour happens to sit on the region's edge. A pane painted from one edge
+    // column of an unrelated display is worse than no pane at all: it is a flat
+    // wrong colour that shows none of the backdrop and reads as a bug. So the
+    // card falls back to its plain pane until the registration is valid again.
+    bool aimed = u.hasBackdrop > 0.5
+              && all(u.backdropOrigin > -0.02)
+              && all(u.backdropOrigin + u.backdropSize < 1.02);
+
     float3 colour;
-    if (u.hasBackdrop > 0.5) {
+    if (aimed) {
         float2 perPoint = u.backdropSize / u.size;
         // Rays near the rim are pulled towards the card's centre, which is what
         // separates thick glass from a blurred hole punched in the desktop.
