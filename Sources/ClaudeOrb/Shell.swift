@@ -125,10 +125,11 @@ struct Window {
     }
 }
 
+private let syntheticModel = "<synthetic>"
 private let toolUse = Array("\"tool_use\"".utf8)
 private let toolResult = Array("\"tool_result\"".utf8)
 
-private struct Transcript {
+struct Transcript {
     var message: String?
     var effort: Effort?
     var model = Model.unknown
@@ -179,7 +180,7 @@ func snapshot(_ session: Session) -> Snapshot {
     return snap
 }
 
-private func readTranscript(_ url: URL, size: UInt64) -> Transcript {
+func readTranscript(_ url: URL, size: UInt64) -> Transcript {
     guard let fh = try? FileHandle(forReadingFrom: url) else { return Transcript() }
     defer { try? fh.close() }
     try? fh.seek(toOffset: size > tailBytes ? size - tailBytes : 0)
@@ -206,10 +207,10 @@ private func readTranscript(_ url: URL, size: UInt64) -> Transcript {
               let blocks = message["content"] as? [[String: Any]] else { continue }
 
         let assistant = obj["type"] as? String == "assistant"
-        if assistant, !sawAssistant {
+        if assistant, !sawAssistant, let id = message["model"] as? String, id != syntheticModel {
             sawAssistant = true
             snap.effort = (obj["effort"] as? String).flatMap(Effort.init(rawValue:))
-            snap.model = Model(id: message["model"] as? String)
+            snap.model = Model(id: id)
         }
 
         for block in blocks {

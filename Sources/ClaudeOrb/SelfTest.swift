@@ -166,6 +166,18 @@ func runSelfTest() {
     _ = OrbView.makePipeline(device)
     _ = GlassPane.makePipeline(device)
 
+    let jsonl = URL(fileURLWithPath: NSTemporaryDirectory() + "orb-selftest.jsonl")
+    try! """
+    {"type":"assistant","effort":"high","message":{"model":"claude-opus-5","content":[{"type":"text","text":"real"}]}}
+    {"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Request interrupted"}]}}
+
+    """.write(to: jsonl, atomically: true, encoding: .utf8)
+    let size = (try! FileManager.default.attributesOfItem(atPath: jsonl.path)[.size] as! NSNumber).uint64Value
+    let pastSyntheticTail = readTranscript(jsonl, size: size)
+    precondition(pastSyntheticTail.model == .opus)
+    precondition(pastSyntheticTail.effort == .high)
+    try? FileManager.default.removeItem(at: jsonl)
+
     let live = liveSessions()
     precondition(!live.isEmpty, "expected at least this session")
     let read = live.map(snapshot)
