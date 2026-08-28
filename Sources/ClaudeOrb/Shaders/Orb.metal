@@ -4,7 +4,7 @@ using namespace metal;
 constant float tight = 3.0;          // lobe falloff; lower fuses them more
 constant float coreRadius = 0.76;
 constant float bound = 1.70;         // encloses every lobe, so the march can stop
-constant int   steps = 144;
+constant int   steps = 96;
 constant int   maxLobes = 10;
 constant float camera = 2.6;         // eye distance; smaller exaggerates depth
 constant float3 sheen = float3(0.66, 0.76, 0.96);
