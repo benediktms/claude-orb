@@ -43,6 +43,14 @@ final class Desktop: NSObject, SCStreamOutput {
     private var lag = 0.0               // seconds of delivery delay, summed
     private var lagged = 0
 
+    private var delivered: UInt64 = 0
+
+    var generation: UInt64 {
+        gate.lock()
+        defer { gate.unlock() }
+        return delivered
+    }
+
     /// The newest frame. Written on the capture queue and read on the render
     /// thread, so it goes through a lock rather than a hop to the main queue,
     /// which cost a whole frame of latency for nothing.
@@ -142,7 +150,7 @@ final class Desktop: NSObject, SCStreamOutput {
         c.sourceRect = source
         c.width = Int(source.width * scale)    // the screen's own pixels; a backdrop needs no more
         c.height = Int(source.height * scale)
-        c.minimumFrameInterval = CMTime(value: 1, timescale: 60)   // matched to the view
+        c.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         c.pixelFormat = kCVPixelFormatType_32BGRA
         c.showsCursor = false
         c.capturesAudio = false
@@ -221,6 +229,7 @@ final class Desktop: NSObject, SCStreamOutput {
         gate.lock()
         held = published == nil ? made : nil   // only the CVPixelBuffer view needs holding
         latest = published ?? texture
+        delivered &+= 1
         gate.unlock()
 
         // What the round trip through the compositor actually costs us. The

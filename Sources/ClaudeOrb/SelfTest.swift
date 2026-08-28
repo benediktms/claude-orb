@@ -4,7 +4,8 @@ import MetalKit
 /// Asserts plus a real shader compile. Exits the process either way.
 func runSelfTest() {
     func s(_ status: String) -> Session {
-        Session(pid: 1, cwd: "/tmp", sessionId: "x", name: "n", status: status, waitingFor: nil)
+        Session(pid: 1, cwd: "/tmp", sessionId: "x", name: "n", status: status, waitingFor: nil,
+                startedAt: nil, messagingSocketPath: nil)
     }
     precondition(present([]).isEmpty)
     precondition(present([s("idle"), s("busy")]) == [.busy, .idle])          // severity order
@@ -19,6 +20,35 @@ func runSelfTest() {
     let decoded = try! JSONDecoder().decode([Session].self, from: roster)
     precondition(decoded.count == 2)
     precondition(decoded[1].orb == .idle)
+    let window = Window(Data("{\"a\":1}\n{\"b\":2}\nhalf".utf8))
+    precondition(window.lines.count == 3)
+    precondition(String(decoding: window.line(window.lines[0]), as: UTF8.self) == "half")
+    precondition(String(decoding: window.line(window.lines[2]), as: UTF8.self) == "{\"a\":1}")
+    precondition(window.contains(window.lines[2], Array("\"a\"".utf8)))
+    precondition(!window.contains(window.lines[2], Array("\"b\"".utf8)))
+    precondition(Window(Data("x\n".utf8)).lines.count == 2)
+    precondition(Window(Data()).lines.count == 1)
+    precondition((try? JSONSerialization.jsonObject(with: window.line(window.lines[1]))) != nil)
+
+    let here = FileManager.default.currentDirectoryPath
+    if let expected = shell("git -C '\(here)' rev-parse --show-toplevel --abbrev-ref HEAD 2>/dev/null"),
+       expected.split(separator: "\n").count == 2 {
+        let want = expected.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let mine = gitContext(here)
+        precondition(mine?.repo == want[0].split(separator: "/").last.map(String.init))
+        precondition(mine?.branch == want[1])
+    }
+    precondition(gitContext("/") == nil)
+
+    func entry(pid: Int, socket: String?) -> Session {
+        Session(pid: pid, cwd: "/tmp", sessionId: "x", name: "n", status: "idle",
+                waitingFor: nil, startedAt: 0, messagingSocketPath: socket)
+    }
+    precondition(alive(entry(pid: Int(getpid()), socket: "/tmp")))
+    precondition(!alive(entry(pid: Int(getpid()), socket: "/tmp/orb-no-such-socket")))
+    precondition(!alive(entry(pid: Int(getpid()), socket: nil)))
+    precondition(!alive(entry(pid: 0x7FF_FFFF, socket: "/tmp")))
+
     precondition("a  b\nc".truncated(10) == "a b c")
     precondition("abcdefghij".truncated(5) == "abcde…")
     precondition(s("waiting").label == "Waiting")

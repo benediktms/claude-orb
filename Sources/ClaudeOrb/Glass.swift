@@ -30,7 +30,7 @@ enum Graphics {
 
 /// Field for field, and in this order, the same as `GlassUniforms` in
 /// `Glass.metal`.
-struct GlassUniforms {
+struct GlassUniforms: Equatable {
     var backdropOrigin = simd_float2()
     var backdropSize = simd_float2(1, 1)
     var size = simd_float2()
@@ -51,6 +51,8 @@ final class GlassPane: MTKView, MTKViewDelegate {
 
     private var highlight: Float = 0
     private let radius: CGFloat
+    private var drawn: GlassUniforms?
+    private var seen: UInt64 = 0
 
     init(frame: NSRect, radius: CGFloat) {
         self.radius = radius
@@ -94,11 +96,6 @@ final class GlassPane: MTKView, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        guard let pass = currentRenderPassDescriptor,
-              let drawable = currentDrawable,
-              let buffer = Graphics.queue.makeCommandBuffer(),
-              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-
         let target: Float = hovering ? 1 : 0
         highlight += (target - highlight) * (hovering ? 0.22 : 0.12)
 
@@ -116,16 +113,26 @@ final class GlassPane: MTKView, MTKViewDelegate {
         // out fresh every frame: a frame arriving late then still lands where it
         // belongs instead of sliding under the card.
         if let mine = window?.convertToScreen(convert(bounds, to: nil)) {
-            let seen = Graphics.desktop.captured
-            if seen.width > 0, seen.height > 0 {
-                u.backdropOrigin = simd_float2(Float((mine.minX - seen.minX) / seen.width),
-                                              Float((seen.maxY - mine.maxY) / seen.height))
-                u.backdropSize = simd_float2(Float(mine.width / seen.width),
-                                             Float(mine.height / seen.height))
+            let region = Graphics.desktop.captured
+            if region.width > 0, region.height > 0 {
+                u.backdropOrigin = simd_float2(Float((mine.minX - region.minX) / region.width),
+                                              Float((region.maxY - mine.maxY) / region.height))
+                u.backdropSize = simd_float2(Float(mine.width / region.width),
+                                             Float(mine.height / region.height))
             } else {
                 u.hasBackdrop = 0
             }
         }
+
+        let generation = Graphics.desktop.generation
+        guard drawn != u || seen != generation else { return }
+        drawn = u
+        seen = generation
+
+        guard let pass = currentRenderPassDescriptor,
+              let drawable = currentDrawable,
+              let buffer = Graphics.queue.makeCommandBuffer(),
+              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
 
         encoder.setRenderPipelineState(Graphics.glass)
         encoder.setFragmentBytes(&u, length: MemoryLayout<GlassUniforms>.stride, index: 0)

@@ -37,6 +37,8 @@ struct Session: Decodable {
     /// empty the orb.
     let status: String?
     let waitingFor: String?
+    let startedAt: Double?
+    let messagingSocketPath: String?
 
     var orb: Orb {
         switch status ?? "" {

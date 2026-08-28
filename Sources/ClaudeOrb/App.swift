@@ -144,9 +144,15 @@ final class App: NSObject, NSApplicationDelegate {
                        display: true)
     }
 
+    private let polling = DispatchQueue(label: "orb.poll", qos: .utility)
+    private var tabs: [String: String] = [:]
+    private var polls = 0
+
     private func poll() {
-        DispatchQueue.global(qos: .utility).async {
-            let tabs = cmuxTabNames(surfaces: cmuxBoundSurfaces())
+        polling.async {
+            if self.polls % 5 == 0 { self.tabs = cmuxTabNames(surfaces: cmuxBoundSurfaces()) }
+            self.polls += 1
+            let tabs = self.tabs
             let rows = liveSessions().map { Row(session: $0, snapshot: snapshot($0),
                                                 git: gitContext($0.cwd),
                                                 tabName: tabs[$0.sessionId]) }

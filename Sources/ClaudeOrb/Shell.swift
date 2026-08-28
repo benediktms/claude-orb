@@ -2,12 +2,30 @@ import Foundation
 
 // MARK: - Shelling out
 
-/// A login shell so PATH matches the user's terminal, whether the overlay was
-/// launched from a shell or from Finder.
-func shell(_ command: String) -> String? {
+private let loginEnvironment: [String: String] = {
+    let fallback = ProcessInfo.processInfo.environment
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-    p.arguments = ["-lc", command]
+    p.arguments = ["-lc", "env -0"]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return fallback }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    var env: [String: String] = [:]
+    for entry in String(decoding: data, as: UTF8.self).split(separator: "\0") {
+        guard let equals = entry.firstIndex(of: "=") else { continue }
+        env[String(entry[..<equals])] = String(entry[entry.index(after: equals)...])
+    }
+    return env.isEmpty ? fallback : env
+}()
+
+func shell(_ command: String) -> String? {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", command]
+    p.environment = loginEnvironment
     let out = Pipe()
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice
@@ -18,8 +36,23 @@ func shell(_ command: String) -> String? {
 }
 
 func liveSessions() -> [Session] {
-    guard let json = shell("claude agents --json") else { return [] }
-    return (try? JSONDecoder().decode([Session].self, from: Data(json.utf8))) ?? []
+    let directory = claudeRoot + "/sessions"
+    guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return [] }
+    return names
+        .filter { $0.hasSuffix(".json") }
+        .compactMap { name -> Session? in
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: directory + "/" + name)),
+                  let session = try? JSONDecoder().decode(Session.self, from: data),
+                  alive(session) else { return nil }
+            return session
+        }
+        .sorted { ($0.startedAt ?? 0, $0.pid) < ($1.startedAt ?? 0, $1.pid) }
+}
+
+func alive(_ session: Session) -> Bool {
+    guard let socket = session.messagingSocketPath,
+          FileManager.default.fileExists(atPath: socket) else { return false }
+    return kill(pid_t(session.pid), 0) == 0 || errno == EPERM
 }
 
 /// What the orb reads out of a session's transcript: the latest assistant
@@ -61,15 +94,99 @@ private func projectDirectory(_ session: Session) -> URL {
     return URL(fileURLWithPath: "\(claudeRoot)/projects/\(encoded)")
 }
 
+struct Window {
+    let bytes: Data
+    let lines: [Range<Int>]
+
+    init(_ data: Data) {
+        bytes = data
+        var breaks = [-1]
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var from = 0
+            while from < raw.count, let hit = memchr(base + from, 0x0A, raw.count - from) {
+                let at = UnsafeRawPointer(hit) - base
+                breaks.append(at)
+                from = at + 1
+            }
+        }
+        breaks.append(data.count)
+        lines = (0 ..< breaks.count - 1).reversed().map { (breaks[$0] + 1) ..< breaks[$0 + 1] }
+    }
+
+    func line(_ range: Range<Int>) -> Data { bytes[range] }
+
+    func contains(_ range: Range<Int>, _ needle: [UInt8]) -> Bool {
+        guard range.count >= needle.count else { return false }
+        return bytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return false }
+            return memmem(base + range.lowerBound, range.count, needle, needle.count) != nil
+        }
+    }
+}
+
+private let toolUse = Array("\"tool_use\"".utf8)
+private let toolResult = Array("\"tool_result\"".utf8)
+
+private struct Transcript {
+    var message: String?
+    var effort: Effort?
+    var model = Model.unknown
+    var running: [String] = []
+}
+
+private let scanned = Cache()
+
+private final class Cache {
+    private struct Entry { let size: UInt64; let modified: TimeInterval; let value: Transcript }
+    private var entries: [String: Entry] = [:]
+    private let gate = NSLock()
+
+    func value(_ key: String, size: UInt64, modified: TimeInterval,
+               build: () -> Transcript) -> Transcript {
+        gate.lock()
+        let hit = entries[key]
+        gate.unlock()
+        if let hit, hit.size == size, hit.modified == modified { return hit.value }
+        let fresh = build()
+        gate.lock()
+        entries[key] = Entry(size: size, modified: modified, value: fresh)
+        if entries.count > 64 {
+            entries = entries.filter { FileManager.default.fileExists(atPath: $0.key) }
+        }
+        gate.unlock()
+        return fresh
+    }
+}
+
 func snapshot(_ session: Session) -> Snapshot {
     let url = projectDirectory(session).appendingPathComponent("\(session.sessionId).jsonl")
-    guard let fh = try? FileHandle(forReadingFrom: url) else { return Snapshot() }
-    defer { try? fh.close() }
-    let end = (try? fh.seekToEnd()) ?? 0
-    try? fh.seek(toOffset: end > tailBytes ? end - tailBytes : 0)
-    guard let data = try? fh.readToEnd() else { return Snapshot() }
+    guard let stat = try? FileManager.default.attributesOfItem(atPath: url.path),
+          let size = (stat[.size] as? NSNumber)?.uint64Value,
+          let modified = (stat[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate
+    else { return Snapshot() }
 
-    var snap = Snapshot()
+    let scan = scanned.value(url.path, size: size, modified: modified) {
+        readTranscript(url, size: size)
+    }
+
+    var snap = Snapshot(message: scan.message, effort: scan.effort, model: scan.model)
+    if !scan.running.isEmpty {
+        let spawned = spawnedAgents(session)
+        snap.agents = scan.running.map { spawned[$0] ?? .unknown }
+    }
+    snap.agents += workflowAgents(session)
+    return snap
+}
+
+private func readTranscript(_ url: URL, size: UInt64) -> Transcript {
+    guard let fh = try? FileHandle(forReadingFrom: url) else { return Transcript() }
+    defer { try? fh.close() }
+    try? fh.seek(toOffset: size > tailBytes ? size - tailBytes : 0)
+    guard let data = try? fh.readToEnd() else { return Transcript() }
+    let window = Window(data)
+
+    var snap = Transcript()
     var sawAssistant = false
     var finished = Set<String>()   // tool_use ids that already have a result
     var running: [String] = []     // descriptions of the calls that do not
@@ -77,13 +194,13 @@ func snapshot(_ session: Session) -> Snapshot {
     // Reverse order; the first (possibly half-) line fails to parse and is
     // skipped. Results are seen before their call, which is what lets one pass
     // decide whether a call is still open.
-    for line in String(decoding: data, as: UTF8.self).split(separator: "\n").reversed() {
+    for range in window.lines {
         // Parsing every line of the window would mean parsing megabytes of tool
         // output for the handful of fields wanted from it.
         let interesting = snap.message == nil || !sawAssistant
-            || line.contains("\"tool_use\"") || line.contains("\"tool_result\"")
+            || window.contains(range, toolUse) || window.contains(range, toolResult)
         guard interesting,
-              let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              let obj = try? JSONSerialization.jsonObject(with: window.line(range)) as? [String: Any],
               obj["isSidechain"] as? Bool != true,
               let message = obj["message"] as? [String: Any],
               let blocks = message["content"] as? [[String: Any]] else { continue }
@@ -117,11 +234,7 @@ func snapshot(_ session: Session) -> Snapshot {
         }
     }
 
-    if !running.isEmpty {
-        let spawned = spawnedAgents(session)
-        snap.agents = running.map { spawned[$0] ?? .unknown }
-    }
-    snap.agents += workflowAgents(session)
+    snap.running = running
     return snap
 }
 
@@ -210,14 +323,38 @@ struct GitContext {
     let branch: String
 }
 
+private func gitRoot(_ cwd: String) -> (root: URL, git: URL)? {
+    var dir = URL(fileURLWithPath: cwd).resolvingSymlinksInPath()
+    while true {
+        let marker = dir.appendingPathComponent(".git")
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: marker.path, isDirectory: &isDirectory) {
+            if isDirectory.boolValue { return (dir, marker) }
+            guard let pointer = try? String(contentsOf: marker, encoding: .utf8),
+                  let path = pointer.split(separator: "\n").first?
+                      .split(separator: " ", maxSplits: 1).last?
+                      .trimmingCharacters(in: .whitespaces),
+                  !path.isEmpty
+            else { return nil }
+            return (dir, URL(fileURLWithPath: path))
+        }
+        let parent = dir.deletingLastPathComponent()
+        if parent.path == dir.path { return nil }
+        dir = parent
+    }
+}
+
 /// The repository and branch for the session's working directory, nil outside a
-/// repo. One `rev-parse` yields both; a detached HEAD reports "HEAD".
 func gitContext(_ cwd: String) -> GitContext? {
-    let escaped = cwd.replacingOccurrences(of: "'", with: "'\\''")
-    guard let out = shell("git -C '\(escaped)' rev-parse --show-toplevel --abbrev-ref HEAD 2>/dev/null") else { return nil }
-    let lines = out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-    guard lines.count == 2, let repo = lines[0].split(separator: "/").last, !lines[1].isEmpty else { return nil }
-    return GitContext(repo: String(repo), branch: lines[1])
+    guard let (root, git) = gitRoot(cwd),
+          let head = try? String(contentsOf: git.appendingPathComponent("HEAD"), encoding: .utf8)
+    else { return nil }
+    let first = head.split(separator: "\n").first?.trimmingCharacters(in: .whitespaces) ?? ""
+    let reference = "ref: refs/heads/"
+    let branch = first.hasPrefix(reference) ? String(first.dropFirst(reference.count)) : "HEAD"
+    let repo = root.lastPathComponent
+    guard !branch.isEmpty, !repo.isEmpty else { return nil }
+    return GitContext(repo: repo, branch: branch)
 }
 
 struct Row {
