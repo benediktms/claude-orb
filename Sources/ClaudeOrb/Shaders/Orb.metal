@@ -18,6 +18,12 @@ constant float childCut = 0.35;      // below this a ball is a subagent, not a s
 // than a session ball it is makes density a property of the ball rather than of
 // how many samples happened to land in it. Clamped: full-size balls keep
 // exactly the look they had, and the gain cannot run away on a tiny one.
+static inline float erfApprox(float x) {
+    float t = x * x;
+    const float a = 0.147;
+    return sign(x) * sqrt(1.0 - exp(-t * (1.2732395447 + a * t) / (1.0 + a * t)));
+}
+
 static inline float lit(float ballRadius) {
     return clamp(refBall / max(ballRadius, 1e-4), 1.0, 5.0);
 }
@@ -340,25 +346,29 @@ fragment float4 fmain(VOut in [[stage_in]],
     float3 nrm     = -ray;
     bool   entered = false;
 
+    float far = mid + gap;
+    for (int j = 0; j < n; ++j) {
+        float3 oc = eye - lobes[j].xyz;
+        float  ballRadius = lobes[j].w * 0.62;
+        float  a  = tight * 0.16 / (ballRadius * ballRadius);
+        float  m  = -dot(oc, ray);
+        float  h2 = max(dot(oc, oc) - m * m, 0.0);
+        float  root = sqrt(a);
+        aura += sessionColour[j].rgb * exp(-a * h2)
+              * 0.8862269255 / root
+              * (erfApprox(root * (far - m)) - erfApprox(root * (near - m)))
+              * lit(ballRadius) * (0.14 + 0.30 * u.glow);
+    }
+
     for (int i = 0; i < steps; ++i) {
         float3 p = eye + ray * (near + (float(i) + 0.5) * dt);
         float3 grad;
         float  h = shellField(p, n, lobes, grad);
         nearest = max(nearest, h);
 
-        // A wide, unoccluded bleed, kept faint: enough to tint the dark volume
-        // around a ball, not enough to wash the shell out. Gathered outside the
-        // shell as well, so it can colour the glass film and the halo.
-        for (int j = 0; j < n; ++j) {
-            float3 d = p - lobes[j].xyz;
-            float  ballRadius = lobes[j].w * 0.62;
-            aura += sessionColour[j].rgb
-                  * exp(-tight * 0.16 * dot(d, d) / (ballRadius * ballRadius))
-                  * dt * lit(ballRadius) * (0.14 + 0.30 * u.glow);
-        }
-
         if (h <= 0.0) { continue; }
         if (!entered) { entered = true; nrm = normalize(grad); }
+        if (through < 0.004) { continue; }
 
         for (int j = 0; j < n; ++j) {
             float4 s = lobes[j];
