@@ -37,6 +37,7 @@ struct GlassUniforms {
     var radius: Float = 0
     var highlight: Float = 0
     var hasBackdrop: Float = 0
+    var light: Float = 0
 }
 
 // MARK: - Glass pane
@@ -105,7 +106,11 @@ final class GlassPane: MTKView, MTKViewDelegate {
         var u = GlassUniforms(size: simd_float2(Float(bounds.width), Float(bounds.height)),
                               radius: Float(radius),
                               highlight: highlight,
-                              hasBackdrop: texture == nil ? 0 : 1)
+                              hasBackdrop: texture == nil ? 0 : 1,
+                              // Read every frame, so switching the system theme
+                              // is picked up on the next one with nothing to
+                              // invalidate and no notification to subscribe to.
+                              light: lightDesktop ? 1 : 0)
 
         // Our own rect mapped into whatever the capture currently covers, worked
         // out fresh every frame: a frame arriving late then still lands where it

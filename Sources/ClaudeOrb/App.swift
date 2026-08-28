@@ -33,11 +33,6 @@ final class App: NSObject, NSApplicationDelegate {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
-        // The card glass is always dark, so the chrome AppKit draws for us — the
-        // chevron's bezel — has to be dark too, whatever appearance the rest of
-        // the machine is in. In light mode it is otherwise a pale disc on a pale
-        // desktop, and invisible.
-        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isMovableByWindowBackground = true
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
@@ -173,10 +168,21 @@ final class App: NSObject, NSApplicationDelegate {
                                  + "|\($0.snapshot.model)|\($0.snapshot.effort?.rawValue ?? "")|\($0.snapshot.agents)"
                                  + "|\($0.tabName ?? "")" }
             .joined(separator: ";")
+            // The palette is baked into each card's attributed text, so a theme
+            // switch has to rebuild them. Folded into the signature rather than
+            // watched for: the poll is already running, and a couple of seconds
+            // is not a latency anyone notices on a theme switch.
+            + (lightDesktop ? "|light" : "|dark")
         if signature == rendered { return }
         rendered = signature
 
         cardsFromOrbUpward.forEach { $0.removeFromSuperview() }
+
+        // The chrome AppKit draws for us — the chevron's bezel — has to match
+        // the card glass, which follows the system. Forcing it dark in light mode
+        // put a dark disc under a light pane; leaving it light in dark mode put a
+        // pale disc on a dark desktop, which is what this was here to stop.
+        panel.appearance = NSAppearance(named: lightDesktop ? .aqua : .darkAqua)
 
         let sessions = rows.map(\.session)
         orb.setBalls(balls(rows))

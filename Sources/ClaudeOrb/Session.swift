@@ -81,6 +81,27 @@ extension NSColor {
 extension Orb {
     var vector: simd_float4 { color.vector }
 
+    /// The status glyph on a card. These colours are picked to glow on a dark
+    /// pane; over a light one they need chroma rather than brightness, so each
+    /// channel is squared and the result renormalised on the strongest one. That
+    /// leaves the strongest channel exactly where it was and drops only the weak
+    /// ones — the hue deepens instead of the colour dimming.
+    ///
+    /// Two knobs: `push` is how far towards that squared colour to go, and `dim`
+    /// is brightness. Taken all the way, blue came out hard — busy is the most
+    /// saturated of the four to begin with, so it is the one the push bites
+    /// hardest on, and it is why this stops part way rather than special-casing
+    /// a single status.
+    var cardTint: NSColor {
+        guard lightDesktop else { return color }
+        let push = 0.55, dim = 0.85
+        let c = color.usingColorSpace(.sRGB) ?? color
+        let rgb = [c.redComponent, c.greenComponent, c.blueComponent]
+        let peak = max(rgb.max() ?? 1, 1e-4)
+        let deep = rgb.map { ($0 + push * ($0 * $0 / peak - $0)) * dim }
+        return NSColor(srgbRed: deep[0], green: deep[1], blue: deep[2], alpha: 1)
+    }
+
     /// Declaration order is severity order.
     var severity: Int { Orb.allCases.firstIndex(of: self) ?? Orb.allCases.count }
 }
@@ -106,17 +127,52 @@ func excitement(hover: Bool, dragging: Bool) -> (glow: Float, spin: Float) {
     dragging ? (1.0, 1.0) : (hover ? 0.6 : 0.0, 0.0)
 }
 
-let branchColor = NSColor(srgbRed: 0.56, green: 0.73, blue: 0.94, alpha: 1)
+/// Whether the machine is in light mode. Read from the application, not from the
+/// panel or a view: the panel forces its own appearance so that the chrome
+/// AppKit draws for us matches the card glass, and asking a view would get that
+/// forced setting back rather than the machine's.
+var lightDesktop: Bool {
+    NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
+}
+
+// Two palettes. The dark-mode accents are pale tints, which is what reads on a
+// dark pane and what washes out on a light one; the light-mode counterparts are
+// not darker versions of them but *more saturated* ones. Darkening was the first
+// attempt and it produced muddy navy and brown — on a light pane an accent is
+// picked out by its chroma, so the luminance only has to come down far enough to
+// let that chroma show. Computed rather than stored, so a theme switch needs
+// nothing invalidated.
+
+/// The card's emphasis lines — the cmux tab name and its first line. Computed
+/// rather than stored, so a theme switch needs nothing invalidated.
+var cardInk: NSColor { lightDesktop ? .black : .white }
+
+/// Its supporting lines. Opaque rather than `.secondaryLabelColor`, which is
+/// half-alpha: over glass that composites towards the pane and thins away.
+var cardQuiet: NSColor { NSColor(white: lightDesktop ? 0.18 : 0.80, alpha: 1) }
+
+var branchColor: NSColor {
+    lightDesktop ? NSColor(srgbRed: 0.00, green: 0.24, blue: 0.92, alpha: 1)
+                 : NSColor(srgbRed: 0.56, green: 0.73, blue: 0.94, alpha: 1)
+}
 
 /// `suggestion` from Claude Code's own dark theme, which is the colour it draws
-/// the effort glyph in.
-let effortColor = NSColor(srgbRed: 177 / 255, green: 185 / 255, blue: 249 / 255, alpha: 1)
+/// the effort glyph in, alongside a saturated counterpart for the light pane.
+var effortColor: NSColor {
+    lightDesktop ? NSColor(srgbRed: 0.40, green: 0.06, blue: 0.92, alpha: 1)
+                 : NSColor(srgbRed: 177 / 255, green: 185 / 255, blue: 249 / 255, alpha: 1)
+}
 
 /// Claude orange, from the same theme, lifted about a fifth. Not the orange the
 /// waiting status uses — that one is a signal, and neither a model name nor a
 /// helper is. The lift is for the card glass: orange sits mid-brightness, so it
-/// is the one accent the pane cannot pull far enough away from on its own.
-let claudeOrange = NSColor(srgbRed: 253 / 255, green: 140 / 255, blue: 103 / 255, alpha: 1)
+/// is the one accent the pane cannot pull far enough away from on its own. On a
+/// light pane it goes the other way: further into the red, where the hue has
+/// somewhere to go that is not simply paler.
+var claudeOrange: NSColor {
+    lightDesktop ? NSColor(srgbRed: 0.82, green: 0.18, blue: 0.00, alpha: 1)
+                 : NSColor(srgbRed: 253 / 255, green: 140 / 255, blue: 103 / 255, alpha: 1)
+}
 
 // MARK: - Model and effort
 

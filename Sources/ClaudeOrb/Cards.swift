@@ -82,7 +82,7 @@ func card(_ row: Row, width: CGFloat) -> CardView {
     let icon = NSImageView(frame: NSRect(x: width - 34, y: (height - 20) / 2, width: 20, height: 20))
     icon.image = NSImage(systemSymbolName: row.session.orb.symbol, accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 18, weight: .semibold))
-    icon.contentTintColor = row.session.orb.color
+    icon.contentTintColor = row.session.orb.cardTint
     content.addSubview(icon)
 
     let textWidth = width - 14 - 44
@@ -97,10 +97,11 @@ func card(_ row: Row, width: CGFloat) -> CardView {
     // Every text line of the card, top to bottom, each with the vertical space
     // it takes. A line whose every segment is missing is never added, which is
     // what lets a card carry three lines or five.
+    // Inverted with the palette: a black halo behind black text only muddies it.
     let halo = NSShadow()
-    halo.shadowColor = NSColor.black.withAlphaComponent(0.5)
+    halo.shadowColor = (lightDesktop ? NSColor.white : NSColor.black).withAlphaComponent(0.5)
     halo.shadowBlurRadius = 2
-    halo.shadowOffset = NSSize(width: 0, height: -1)
+    halo.shadowOffset = NSSize(width: 0, height: lightDesktop ? 1 : -1)
 
     var stack: [(text: NSAttributedString, height: CGFloat)] = []
     func add(_ parts: [(String, NSColor)], _ font: NSFont, _ lineHeight: CGFloat) {
@@ -114,13 +115,14 @@ func card(_ row: Row, width: CGFloat) -> CardView {
 
     // Where the session is, then what it is running as. Separate lines because
     // a long branch name would otherwise truncate the effort and model away.
-    // Opaque rather than `.secondaryLabelColor`, which is white at about half
-    // alpha: over glass it composites towards the pane and thins away to nothing.
-    let quiet = NSColor(white: 0.80, alpha: 1)
+    let quiet = cardQuiet
     let mono = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
     var place: [(String, NSColor)] = []
     if let git = row.git {
-        place = [(git.repo, quiet), (git.branch, branchColor)]
+        // The repo name is the card's first line, and in light mode it carries the
+        // emphasis colour with the tab name. In dark mode it stays a quiet line,
+        // which is what it has always been.
+        place = [(git.repo, lightDesktop ? cardInk : quiet), (git.branch, branchColor)]
     }
     var spec: [(String, NSColor)] = []
     if let effort = row.snapshot.effort {
@@ -134,10 +136,10 @@ func card(_ row: Row, width: CGFloat) -> CardView {
     add(spec, mono, 14)
     // The cmux tab the session lives in, which is what the user named it. A
     // session outside cmux has no tab and falls back to the roster's name.
-    add([((row.tabName ?? row.session.name).truncated(34), .white)],
+    add([((row.tabName ?? row.session.name).truncated(34), cardInk)],
         .systemFont(ofSize: 12, weight: .semibold), 17)
     // What it last said, then what it is doing now.
-    add([(row.message?.truncated(38) ?? "", .white)], .systemFont(ofSize: 11), 15)
+    add([(row.message?.truncated(38) ?? "", cardInk)], .systemFont(ofSize: 11), 15)
     add([(row.session.label, quiet)], .systemFont(ofSize: 11), 14)
 
     // Centred as a block, so a card missing a line stays centred rather than
